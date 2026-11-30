@@ -1480,6 +1480,14 @@ void retro_run(void)
         GB_update_keys_status(&gameboy[0], 0);
     }
 
+    if (emulated_devices == 2) {
+        GB_lws_service(&gameboy[0]);
+        GB_lws_service(&gameboy[1]);
+    }
+    else {
+        GB_lws_service(&gameboy[0]);
+    }
+
     vblank1_occurred = vblank2_occurred = false;
     signed delta = 0;
     if (emulated_devices == 2) {

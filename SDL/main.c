@@ -1273,6 +1273,7 @@ restart:;
 
     /* Run emulation */
     while (true) {
+        GB_lws_service(&gb);
         if (paused || rewind_paused) {
             SDL_WaitEvent(NULL);
             handle_events(&gb);

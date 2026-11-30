@@ -564,6 +564,7 @@ static unsigned *multiplication_table_for_frequency(unsigned frequency)
     }
     else {
         while (_running) {
+            GB_lws_service(&_gb);
             if (_rewind) {
                 _rewind = false;
                 GB_rewind_pop(&_gb);

@@ -1769,6 +1769,7 @@ static void rumbleCallback(GB_gameboy_t *gb, double amp)
     const unsigned autosaveFrequency = 60 * 60;
     _autosaveCountdown = autosaveFrequency;
     while (_running) {
+        GB_lws_service(&_gb);
         if (_rewind) {
             _rewind = false;
             GB_rewind_pop(&_gb);

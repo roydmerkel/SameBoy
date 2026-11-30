@@ -742,6 +742,12 @@ struct GB_gameboy_internal_s {
         GB_lcd_line_callback_t lcd_line_callback;
         GB_lcd_status_callback_t lcd_status_callback;
                
+#ifndef GB_DISABLE_WEBSOCKET
+        struct lws_context* lws_cx;
+        unsigned int lws_rx_buffer_size;
+        unsigned char *lws_rx_buffer;
+#endif
+
 #ifndef GB_DISABLE_DEBUGGER
         /*** Debugger ***/
         volatile bool debug_stopped, debug_disable;
@@ -1023,6 +1029,9 @@ void GB_clear_battery_dirty(GB_gameboy_t *gb);
 // `title` must be at least 17 bytes in size
 void GB_get_rom_title(GB_gameboy_t *gb, char *title);
 uint32_t GB_get_rom_crc32(GB_gameboy_t *gb);
+
+/* Libwebsockets event handlers. */
+bool GB_lws_service(GB_gameboy_t* gb);
 
 #ifdef GB_INTERNAL
 internal void GB_borrow_sgb_border(GB_gameboy_t *gb);

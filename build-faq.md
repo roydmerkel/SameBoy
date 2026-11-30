@@ -22,6 +22,32 @@ The following examples will be referenced later:
 - `C:\SDL2\lib\x64\*`
 - `C:\SDL2\include\*`
 
+### libwebsockets
+
+For [libwebsockets](https://github.com/warmcat/libwebsockets), follow the instructions in the repositories' READMEs/README.build-windows.md file to build, including dependancies.
+
+The `\bin\`, `\lib\`, and `\include\` paths will all be required.
+
+For this example, I'll be installing to:
+
+- `C:\dev32\libwebsockets\*`
+- `C:\dev64\libwebsockets\*`
+
+The following dependancies of libwebsockets will be needed as well:
+
+- openssl
+- mbedtls (optional)
+- pthreads (optional)
+
+I installed to:
+
+- `C:\dev32\openssl\*`
+- `C:\dev32\mbedtls\*`
+- `C:\dev32\pthreads-win32\*`
+- `C:\dev64\openssl\*`
+- `C:\dev64\mbedtls\*`
+- `C:\dev64\pthreads-win32\*`
+
 ### rgbds
 
 After downloading [rgbds](https://github.com/gbdev/rgbds/releases/), ensure that it is added to the `%PATH%`. This may be done by adding it to the user's or SYSTEM's Environment Variables, or may be added to the command line at compilation time via `set path=%path%;C:\path\to\rgbds`.  
@@ -36,8 +62,9 @@ Within a command prompt in the project directory:
 
 ```
 vcvars64
-set lib=%lib%;C:\SDL2\lib\x64
-set include=%include%;C:\SDL2\include
+set lib=%lib%;C:\SDL2\lib\x64;C:\dev64\libwebsockets\lib;C:\dev64\openssl\lib;C:\dev64\mbedtls\lib;C:\dev64\pthreads-win32\VC-inlined\lib
+set include=%include%;C:\SDL2\include;C:\dev64\libwebsockets\include;C:\dev64\openssl\include;C:\dev64\mbedtls\include;C:\dev64\pthreads-win32\VC-inlined\include
+set path=%path%;C:\dev64\libwebsockets\bin;C:\dev64\openssl\bin;C:\dev64\mbedtls\bin;C:\dev64\pthreads-win32\VC-inlined\bin
 make
 ```
 On some versions of Visual Studio, you might need to use `vcvarsx86_amd64` instead of `vcvars64`. Please note that these directories (`C:\SDL2\*`) are the examples given within the "SDL Port" section above. Ensure that your `%PATH%` properly includes `rgbds` and `Git\usr\bin`, and that the `lib` and `include` paths include the appropriate SDL2 directories.

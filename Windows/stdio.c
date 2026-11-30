@@ -14,7 +14,6 @@ FILE *__acrt_iob_func(unsigned index)
 #endif
 
 #ifndef __MINGW32__
-#ifndef __LIBRETRO__
 int vasprintf(char **str, const char *fmt, va_list args)
 {
     size_t size = _vscprintf(fmt, args) + 1;
@@ -37,7 +36,6 @@ int asprintf(char **strp, const char *fmt, ...)
     return r;
 }
 
-#endif
 #endif
 
 /* This code is public domain -- Will Hartung 4/9/09 */
