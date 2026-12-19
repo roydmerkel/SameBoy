@@ -564,7 +564,6 @@ static unsigned *multiplication_table_for_frequency(unsigned frequency)
     }
     else {
         while (_running) {
-            GB_lws_service(&_gb);
             if (_rewind) {
                 _rewind = false;
                 GB_rewind_pop(&_gb);
@@ -1405,7 +1404,11 @@ static bool is_path_writeable(const char *path)
 - (IBAction) interrupt:(id)sender
 {
     [self log:"^C\n"];
+#ifndef GB_DISABLE_WEBSOCKET
+    GB_debugger_break(&_gb, 0, GB_BREAK_OTHER, 0, 0);
+#else
     GB_debugger_break(&_gb);
+#endif
     [self start];
     [self.consoleWindow makeKeyAndOrderFront:nil];
     double secondUsage = GB_debugger_get_second_cpu_usage(&_gb);
@@ -1712,7 +1715,11 @@ enum GBWindowResizeAction
 {
     if (!_master && !_running && !GB_debugger_is_stopped(&_gb)) {
         _debuggerCommandWhilePaused = command;
+#ifndef GB_DISABLE_WEBSOCKET
+        GB_debugger_break(&_gb, 0, GB_BREAK_OTHER);
+#else
         GB_debugger_break(&_gb);
+#endif
         [self start];
         return;
     }

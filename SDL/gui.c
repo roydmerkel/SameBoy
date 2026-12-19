@@ -2305,7 +2305,15 @@ static void toggle_audio_recording(unsigned index)
     
     /* Drop events as it SDL seems to catch several in-dialog events */
     SDL_Event event;
-    while (SDL_PollEvent(&event));
+    while (SDL_PollEvent(&event)) {
+#ifndef GB_DISABLE_WEBSOCKET
+        switch (event.type) {
+            case SDL_USEREVENT:
+                handle_lws_sdl_userevent(&(event.user));
+                break;
+        }
+#endif
+    }
     
     if (filename) {
         GB_audio_format_t format = GB_AUDIO_FORMAT_RAW;
@@ -2424,9 +2432,15 @@ void run_gui(bool is_running)
     signed scroll_start = 0;
     while (true) {
         SDL_WaitEvent(&event);
+
         /* Convert Joypad and mouse events (We only generate down events) */
         if (gui_state != WAITING_FOR_KEY && gui_state != WAITING_FOR_JBUTTON && gui_state != TEXT_INPUT) {
             switch (event.type) {
+#ifndef GB_DISABLE_WEBSOCKET
+                case SDL_USEREVENT:
+                    handle_lws_sdl_userevent(&(event.user));
+                    break;
+#endif
                 case SDL_KEYDOWN:
                     if (gui_state == WAITING_FOR_KEY) break;
                     if (event.key.keysym.mod != 0) break;
@@ -2604,6 +2618,13 @@ void run_gui(bool is_running)
                 break;
             case SDL_QUIT: {
                 if (!is_running) {
+                    if (lws_thread) {
+                        int threadReturnValue;
+                        SDL_Thread* thread = lws_thread;
+                        lws_thread = NULL;
+                        lws_quit = true;
+                        SDL_WaitThread(thread, &threadReturnValue);
+                    }
                     exit(0);
                 }
                 else {
@@ -2855,6 +2876,13 @@ void run_gui(bool is_running)
                             }
                             if (pending_command) {
                                 if (!is_running && pending_command == GB_SDL_QUIT_COMMAND) {
+                                    if (lws_thread) {
+                                        int threadReturnValue;
+                                        SDL_Thread* thread = lws_thread;
+                                        lws_thread = NULL;
+                                        lws_quit = true;
+                                        SDL_WaitThread(thread, &threadReturnValue);
+                                    }
                                     exit(0);
                                 }
                                 return;

@@ -341,9 +341,11 @@ MKDIR := $(shell which mkdir)
 LDFLAGS += $(LIBM)
 
 ifeq ($(DEBUG), 1)
-   CFLAGS += -O0 -g
+   CFLAGS += -O0 -g -gcodeview
+   LDFLAGS += -Wl,/DEBUG
 else
-   CFLAGS += -O2 -DNDEBUG
+   CFLAGS += -g -gcodeview -O2 -DNDEBUG
+   LDFLAGS += -Wl,/DEBUG
 endif
 
 include Makefile.common

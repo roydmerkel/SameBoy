@@ -61,10 +61,11 @@ endif
 
 ifneq ($(DISABLE_WEBSOCKET),)
 CPPP_FLAGS += -DGB_DISABLE_WEBSOCKET
+CORE_FILTER += Core/lws.c
 else
 CFLAGS += -UGB_DISABLE_WEBSOCKET
 CPPP_FLAGS += -UGB_DISABLE_WEBSOCKET
-LDFLAGS += -lwebsockets -lpthreadVC2 -lmbedtls -lmbedx509 -llibcrypto -llibssl
+LDFLAGS += -lwebsockets -lpthreadVC2 -lmbedtls -lmbedx509 -llibcrypto -llibssl -lcjson
 endif
 
 ifneq ($(DISABLE_TIMEKEEPING),)
@@ -159,6 +160,7 @@ MKDIR := $(shell which mkdir)
 RM := $(shell which rm)
 LS := $(shell which ls)
 CP := $(shell which cp)
+ECHO := $(shell which echo)
 ifeq ($(findstring cmd.exe,$(SHELL)),cmd.exe)
 IN_CMD_EXE := 1
 else ifdef ComSpec
@@ -175,6 +177,7 @@ MKDIR := mkdir
 RM := rm
 LS := ls
 CP := cp
+ECHO := echo
 IN_CMD_EXE := 0
 endif
 
@@ -354,7 +357,7 @@ ifeq ($(SYSROOT),)
 $(error Could not find an iOS SDK)
 endif
 CFLAGS += -arch arm64 -miphoneos-version-min=$(IOS_MIN) -isysroot $(SYSROOT) -IAppleCommon -DGB_DISABLE_DEBUGGER
-CORE_FILTER += Core/debugger.c Core/sm83_disassembler.c Core/symbol_hash.c Core/cheat_search.c
+CORE_FILTER += Core/debugger.c Core/sm83_disassembler.c Core/symbol_hash.c Core/cheat_search.c Core/lws.c
 LDFLAGS += -arch arm64
 OCFLAGS += -x objective-c -fobjc-arc -Wno-deprecated-declarations -isysroot $(SYSROOT)
 LDFLAGS += -miphoneos-version-min=$(IOS_MIN)  -isysroot $(SYSROOT)
@@ -396,9 +399,11 @@ LIBFLAGS += -no-pie
 endif
 
 ifeq ($(CONF),debug)
-CFLAGS += -g
+CFLAGS += -Wno-unused-command-line-argument -g -gcodeview
+LDFLAGS += -Wl,/DEBUG
 else ifeq ($(CONF), release)
-CFLAGS += -O3 -ffast-math -DNDEBUG
+CFLAGS += -Wno-unused-command-line-argument -g -gcodeview -O3 -ffast-math -DNDEBUG
+LDFLAGS += -Wl,/DEBUG
 # The frontend code is not time-critical, prefer reducing the size for less memory use and better cache utilization 
 ifeq ($(shell $(CC) -x c -c $(NULL) -o $(NULL) -Werror -Oz 2> $(NULL); echo $$?),0)
 FRONTEND_CFLAGS += -Oz
@@ -445,7 +450,9 @@ endif
 
 ifeq ($(PLATFORM),windows32)
 ifeq ($(DISABLE_WEBSOCKET),)
-SDL_TARGET += $(BIN)/SDL/websockets.dll $(BIN)/SDL/pthreadVC2.dll $(BIN)/SDL/pthreadVCE2.dll $(BIN)/SDL/pthreadVSE2.dll $(BIN)/SDL/libcrypto-3-x64.dll $(BIN)/SDL/libssl-3-x64.dll
+SDL_TARGET += $(BIN)/SDL/cjson.dll $(BIN)/SDL/websockets.dll $(BIN)/SDL/pthreadVC2.dll $(BIN)/SDL/pthreadVCE2.dll $(BIN)/SDL/pthreadVSE2.dll $(BIN)/SDL/libcrypto-3-x64.dll $(BIN)/SDL/libssl-3-x64.dll
+SDL_TARGET += $(BIN)/SDL/localhost.cnf $(BIN)/SDL/localhost-100y.key $(BIN)/SDL/localhost-100y.cert
+SDL_TARGET += $(BIN)/SDL/mount-origin/example.js $(BIN)/SDL/mount-origin/favicon.ico $(BIN)/SDL/mount-origin/http2.png $(BIN)/SDL/mount-origin/index.html $(BIN)/SDL/mount-origin/libwebsockets.org-logo.svg $(BIN)/SDL/mount-origin/strict-csp.svg $(BIN)/SDL/mount-origin/404.html
 endif
 endif
 
@@ -469,6 +476,14 @@ endif
 ifneq ($(FREEDESKTOP),)
 all: xdg-thumbnailer
 endif
+
+.PHONY: debug
+
+VSDE ?= devenv
+DEBUG_ARGS ?=
+
+debug: $(BIN)/SDL/sameboy.exe
+	"$(VSDE)" /debugexe "$<" $(DEBUG_ARGS)
 
 # Get a list of our source files and their respective object file targets
 
@@ -757,7 +772,7 @@ endif
 
 $(BIN)/SDL/sameboy.exe: $(CORE_OBJECTS) $(SDL_OBJECTS) $(OBJ)/Windows/resources.o
 	-@$(MKDIR) -p $(dir $@)
-	$(CC) $^ -o $@ $(LDFLAGS) $(SDL_LDFLAGS) $(GL_LDFLAGS) -Wl,/subsystem:windows
+	$(CC) $^ -o $@ $(LDFLAGS) $(SDL_LDFLAGS) $(GL_LDFLAGS) -Wl,/subsystem:console
 	
 $(BIN)/SDL/sameboy_debugger.txt:
 	echo Looking for sameboy_debugger.exe? > $@
@@ -786,7 +801,39 @@ $(BIN)/SDL/%.dll:
 	-@$(MKDIR) -p $(dir $@)
 	@$(eval MATCH := $(shell where "$(LIB)":$(notdir $@)) $(shell where "$(PATH)":$(notdir $@)))
 	$(info "MATCH: $(MATCH)")
-	$(CP) "$(MATCH)" $@
+	@$(eval PDB := $(MATCH:.dll=.pdb))
+	$(info PDB: $(PDB))
+	$(CP) $(MATCH) $@
+	$(info wildcard: $(wildcard $(PBD)))
+ifeq ($(IN_CMD_EXE),1)
+	if exist "$(PDB)" copy /Y "$(PDB)" "$(dir $@)"
+else
+	if test -e $(PDB); then \
+		cp $(PDB) $(shell dirname $@); \
+	fi
+endif
+
+$(BIN)/SDL/localhost.cnf:
+	$(ECHO) "[ req ]" > "$@"
+	$(ECHO) "distinguished_name = req_distinguished_name" >> "$@"
+	$(ECHO) "prompt = no" >> "$@"
+	$(ECHO) "x509_extensions = v3_req" >> "$@"
+	$(ECHO) "" >> "$@"
+	$(ECHO) "[ req_distinguished_name ]" >> "$@"
+	$(ECHO) "C = GB" >> "$@"
+	$(ECHO) "O = Erewhon" >> "$@"
+	$(ECHO) "OU = All around" >> "$@"
+	$(ECHO) "CN = localhost" >> "$@"
+	$(ECHO) "emailAddress = none@invalid.org" >> "$@"
+	$(ECHO) "" >> "$@"
+	$(ECHO) "[ v3_req ]" >> "$@"
+	$(ECHO) "subjectAltName = DNS:localhost" >> "$@"
+
+$(BIN)/SDL/localhost-100y.key $(BIN)/SDL/localhost-100y.cert:
+	echo -e "GB\nErewhon\nAll around\nlibwebsockets-test\n\nlocalhost\nnone@invalid.org\n" | openssl req -new -newkey rsa:4096 -days 36500 -nodes -x509 -config "$(BIN)/SDL/localhost.cnf" -keyout "$(BIN)/SDL/localhost-100y.key" -out "$(BIN)/SDL/localhost-100y.cert"
+
+$(BIN)/SDL/mount-origin/example.js $(BIN)/SDL/mount-origin/favicon.ico $(BIN)/SDL/mount-origin/http2.png $(BIN)/SDL/mount-origin/index.html $(BIN)/SDL/mount-origin/libwebsockets.org-logo.svg $(BIN)/SDL/mount-origin/strict-csp.svg $(BIN)/SDL/mount-origin/404.html:
+	cp -r "lws-mount-origin"  "$(BIN)/SDL/mount-origin"
 
 # Tester
 

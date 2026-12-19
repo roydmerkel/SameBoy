@@ -58,6 +58,13 @@ static void wait_mouse_up(void)
         if (!(SDL_GetMouseState(NULL, NULL) & SDL_BUTTON(SDL_BUTTON_LEFT))) break;
         SDL_Event event;
         SDL_PollEvent(&event);
+#ifndef GB_DISABLE_WEBSOCKET
+        switch (event.type) {
+            case SDL_USEREVENT:
+                handle_lws_sdl_userevent(&(event.user));
+                break;
+        }
+#endif
     }
 }
 

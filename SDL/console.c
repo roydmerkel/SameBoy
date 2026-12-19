@@ -8,7 +8,9 @@
 #include <signal.h>
 #include <ctype.h>
 #include <assert.h>
+#ifdef GB_DISABLE_WEBSOCKET
 #include <pthread.h>
+#endif
 #include <stdarg.h>
 #include <stdint.h>
 
@@ -18,6 +20,7 @@
 
 static bool initialized = false;
 static bool no_csi = false;
+#ifdef GB_DISABLE_WEBSOCKET
 typedef struct listent_s listent_t;
 
 struct listent_s {
@@ -30,6 +33,7 @@ typedef struct {
     listent_t *first;
     listent_t *last;
 } fifo_t;
+#endif
 
 static fifo_t lines;
 static fifo_t history;
@@ -537,6 +541,10 @@ static pthread_mutex_t lines_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t lines_cond = PTHREAD_COND_INITIALIZER;
 static void (*line_ready_callback)(void) = NULL;
 
+#ifndef GB_DISABLE_WEBSOCKET
+static void (**out_line_ready_callback)(void) = NULL;
+#endif
+
 static char reverse_search_mainloop(void)
 {
     while (true) {
@@ -897,6 +905,11 @@ mainloop(char *(*completer)(const char *substring, uintptr_t *context))
 void CON_set_line_ready_callback(void (*callback)(void))
 {
     line_ready_callback = callback;
+#ifndef GB_DISABLE_WEBSOCKET
+    if (out_line_ready_callback) {
+        *out_line_ready_callback = callback;
+    }
+#endif
 }
 
 char *CON_readline(const char *new_prompt)
@@ -938,11 +951,32 @@ char *CON_readline_async(void)
     return ret;
 }
 
-bool CON_start(char *(*completer)(const char *substring, uintptr_t *context))
+#ifndef GB_DISABLE_WEBSOCKET
+bool CON_start(char* (*completer)(const char* substring, uintptr_t* context), fifo_t** out_lines, pthread_mutex_t** out_lines_lock, pthread_cond_t** out_lines_cond, void (**out_line_ready_callback)(void), void (**out_add_entry)(fifo_t* fifo, const char* content))
+#else
+bool CON_start(char* (*completer)(const char* substring, uintptr_t* context))
+#endif
 {
     if (!initialize()) {
         return false;
     }
+#ifndef GB_DISABLE_WEBSOCKET
+    if (out_lines) {
+        *out_lines = &lines;
+    }
+    if (out_lines_lock) {
+        *out_lines_lock = &lines_lock;
+    }
+    if (out_lines_cond) {
+        *out_lines_cond = &lines_cond;
+    }
+    if (out_line_ready_callback) {
+        *out_line_ready_callback = line_ready_callback;
+    }
+    if (out_add_entry) {
+        *out_add_entry = add_entry;
+    }
+#endif
     set_line("");
     pthread_t thread;
     return pthread_create(&thread, NULL, (void *)mainloop, completer) == 0;

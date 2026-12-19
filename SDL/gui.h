@@ -2,6 +2,31 @@
 
 #include <SDL.h>
 #include <Core/gb.h>
+#ifndef GB_DISABLE_WEBSOCKET
+#include <Core/lws.h>
+#include <SDL_thread.h>
+#include <SDL_mutex.h>
+#include <SDL_events.h>
+#include <cJSON.h>
+
+/* Macro for iterating over an array or object */
+#define cJSON_ObjectPropertiesForEach(element, array, key) \
+    for(\
+        element = ((array != NULL) ? (array)->child : NULL), \
+            key = ((element != NULL && element->string != NULL && element->string[0] != '\0') ? \
+                element->string : \
+                NULL); \
+        element != NULL; \
+        element = element->next, \
+        key = ((element != NULL && element->string != NULL && element->string[0] != '\0') ? \
+            element->string : \
+            NULL)\
+    ) \
+        if(key != NULL)
+
+CJSON_PUBLIC(cJSON_bool) cJSON_HasObjectItemCaseSensitive(const cJSON * object, const char* string);
+
+#endif
 #include <stdbool.h> 
 #include "shader.h"
 #include "configuration.h"
@@ -16,6 +41,11 @@
 #endif
 
 extern GB_gameboy_t gb;
+#ifndef GB_DISABLE_WEBSOCKET
+extern LWS_interface_t lws;
+extern SDL_Thread* lws_thread;
+extern bool lws_quit;
+#endif
 
 extern SDL_Window *window;
 extern SDL_Renderer *renderer;
@@ -75,4 +105,8 @@ void update_swap_interval(void);
 
 #ifdef _WIN32
 void configure_window_corners(void);
+#endif
+
+#ifndef GB_DISABLE_WEBSOCKET
+bool handle_lws_sdl_userevent(SDL_UserEvent* userevent);
 #endif

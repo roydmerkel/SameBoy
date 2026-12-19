@@ -773,17 +773,84 @@ void GB_set_read_memory_callback(GB_gameboy_t *gb, GB_read_memory_callback_t cal
     gb->read_memory_callback = callback;
 }
 
-uint8_t GB_read_memory(GB_gameboy_t *gb, uint16_t addr)
+typedef struct {
+    uint16_t rom0_bank;
+    uint16_t rom_bank;
+    uint8_t mbc_ram_bank;
+    bool mbc_ram_enable;
+    uint8_t ram_bank;
+    uint8_t vram_bank;
+} banking_state_t;
+
+static inline void save_banking_state(GB_gameboy_t* gb, banking_state_t* state)
 {
+    state->rom0_bank = gb->mbc_rom0_bank;
+    state->rom_bank = gb->mbc_rom_bank;
+    state->mbc_ram_bank = gb->mbc_ram_bank;
+    state->mbc_ram_enable = gb->mbc_ram_enable;
+    state->ram_bank = gb->cgb_ram_bank;
+    state->vram_bank = gb->cgb_vram_bank;
+}
+
+static inline void restore_banking_state(GB_gameboy_t* gb, banking_state_t* state)
+{
+
+    gb->mbc_rom0_bank = state->rom0_bank;
+    gb->mbc_rom_bank = state->rom_bank;
+    gb->mbc_ram_bank = state->mbc_ram_bank;
+    gb->mbc_ram_enable = state->mbc_ram_enable;
+    gb->cgb_ram_bank = state->ram_bank;
+    gb->cgb_vram_bank = state->vram_bank;
+}
+
+static inline void switch_banking_state(GB_gameboy_t* gb, uint16_t bank)
+{
+    gb->mbc_rom0_bank = bank;
+    gb->mbc_rom_bank = bank;
+    gb->mbc_ram_bank = bank;
+    gb->mbc_ram_enable = true;
+    if (GB_is_cgb(gb)) {
+        gb->cgb_ram_bank = bank & 7;
+        gb->cgb_vram_bank = bank & 1;
+        if (gb->cgb_ram_bank == 0) {
+            gb->cgb_ram_bank = 1;
+        }
+    }
+}
+
+static uint8_t GB_read_memory_base(GB_gameboy_t* gb, uint16_t addr, uint8_t* bank, bool skip_watchpoints, bool skip_callbacks);
+
+uint8_t GB_read_memory_without_callbacks(GB_gameboy_t* gb, uint16_t addr, uint8_t* bank)
+{
+    return GB_read_memory_base(gb, addr, bank, true, true);
+}
+
+uint8_t GB_read_memory(GB_gameboy_t* gb, uint16_t addr)
+{
+    return GB_read_memory_base(gb, addr, NULL, false, false);
+}
+
+static uint8_t GB_read_memory_base(GB_gameboy_t *gb, uint16_t addr, uint8_t* bank, bool skip_watchpoints, bool skip_callbacks)
+{
+    banking_state_t state;
+
     GB_ASSERT_NOT_RUNNING_OTHER_THREAD(gb)
     
+    if (unlikely(bank)) {
+        save_banking_state(gb, &state);
+        switch_banking_state(gb, *bank);
+    }
+
 #ifndef GB_DISABLE_DEBUGGER
-    if (unlikely(gb->n_watchpoints)) {
+    if (unlikely(!skip_watchpoints) && unlikely(gb->n_watchpoints)) {
         GB_debugger_test_read_watchpoint(gb, addr);
     }
 #endif
     if (unlikely(is_addr_in_dma_use(gb, addr))) {
         if (GB_is_cgb(gb) && bus_for_addr(gb, addr) == GB_BUS_MAIN && gb->dma_current_src >= 0xE000) {
+            if (unlikely(bank)) {
+                restore_banking_state(gb, &state);
+            }
             /* This is cart specific! Everdrive 7X on a CGB-A or 0 behaves differently. */
             return 0xFF;
         }
@@ -802,7 +869,7 @@ uint8_t GB_read_memory(GB_gameboy_t *gb, uint16_t addr)
     }
     uint8_t data = read_map[addr >> 12](gb, addr);
     GB_apply_cheat(gb, addr, &data);
-    if (unlikely(gb->read_memory_callback)) {
+    if (unlikely(!skip_callbacks) && unlikely(gb->read_memory_callback)) {
         data = gb->read_memory_callback(gb, addr, data);
     }
     
@@ -817,6 +884,11 @@ uint8_t GB_read_memory(GB_gameboy_t *gb, uint16_t addr)
             gb->data_bus_decay_countdown = gb->data_bus_decay;
         }
     }
+
+    if (unlikely(bank)) {
+        restore_banking_state(gb, &state);
+    }
+
     return data;
 }
 
@@ -1818,11 +1890,31 @@ void GB_set_write_memory_callback(GB_gameboy_t *gb, GB_write_memory_callback_t c
     gb->write_memory_callback = callback;
 }
 
-void GB_write_memory(GB_gameboy_t *gb, uint16_t addr, uint8_t value)
+static void GB_write_memory_base(GB_gameboy_t* gb, uint16_t addr, uint8_t* bank, uint8_t value, bool skip_watchpoints, bool skip_callbacks);
+
+void GB_write_memory_without_callbacks(GB_gameboy_t* gb, uint16_t addr, uint8_t* bank, uint8_t value)
 {
+    return GB_write_memory_base(gb, addr, bank, value, true, true);
+}
+
+void GB_write_memory(GB_gameboy_t* gb, uint16_t addr, uint8_t value)
+{
+    return GB_write_memory_base(gb, addr, NULL, value, false, false);
+}
+
+static void GB_write_memory_base(GB_gameboy_t *gb, uint16_t addr, uint8_t* bank, uint8_t value, bool skip_watchpoints, bool skip_callbacks)
+{
+    banking_state_t state;
+
     GB_ASSERT_NOT_RUNNING_OTHER_THREAD(gb)
+
+    if (unlikely(bank)) {
+        save_banking_state(gb, &state);
+        switch_banking_state(gb, *bank);
+    }
+
 #ifndef GB_DISABLE_DEBUGGER
-    if (unlikely(gb->n_watchpoints)) {
+    if (unlikely(!skip_watchpoints) && unlikely(gb->n_watchpoints)) {
         GB_debugger_test_write_watchpoint(gb, addr, value);
     }
 #endif
@@ -1831,13 +1923,16 @@ void GB_write_memory(GB_gameboy_t *gb, uint16_t addr, uint8_t value)
         gb->data_bus_decay_countdown = gb->data_bus_decay;
     }
     
-    if (unlikely(gb->write_memory_callback)) {
+    if (unlikely(!skip_callbacks) && unlikely(gb->write_memory_callback)) {
         if (!gb->write_memory_callback(gb, addr, value)) return;
     }
     
     if (unlikely(is_addr_in_dma_use(gb, addr))) {
         bool oam_write = addr >= 0xFE00;
         if (GB_is_cgb(gb) && bus_for_addr(gb, addr) == GB_BUS_MAIN && gb->dma_current_src >= 0xE000) {
+            if (unlikely(bank)) {
+                restore_banking_state(gb, &state);
+            }
             /* This is cart specific! Everdrive 7X on a CGB-A or 0 behaves differently. */
             return;
         }
@@ -1869,6 +1964,117 @@ void GB_write_memory(GB_gameboy_t *gb, uint16_t addr, uint8_t value)
     }
 write:
     write_map[addr >> 12](gb, addr, value);
+
+    if (unlikely(bank)) {
+        restore_banking_state(gb, &state);
+    }
+}
+
+uint16_t GB_read_register(GB_gameboy_t* gb, GB_Register_t reg)
+{
+    if (gb)
+    {
+        switch (reg)
+        {
+            // 8 bit:
+            case GB_ACCESS_REGISTER_A:
+                return ((gb->af >> 8) & 0x00FF);
+            case GB_ACCESS_REGISTER_F:
+                return (gb->af & 0x00FF);
+            case GB_ACCESS_REGISTER_B:
+                return ((gb->bc >> 8) & 0x00FF);
+            case GB_ACCESS_REGISTER_C:
+                return (gb->bc & 0x00FF);
+            case GB_ACCESS_REGISTER_D:
+                return ((gb->de >> 8) & 0x00FF);
+            case GB_ACCESS_REGISTER_E:
+                return (gb->de & 0x00FF);
+            case GB_ACCESS_REGISTER_H:
+                return ((gb->hl >> 8) & 0x00FF);
+            case GB_ACCESS_REGISTER_L:
+                return (gb->hl & 0x00FF);
+            // 16bit:
+            case GB_ACCESS_REGISTER_AF:
+                return gb->af;
+            case GB_ACCESS_REGISTER_BC:
+                return gb->bc;
+            case GB_ACCESS_REGISTER_DE:
+                return gb->de;
+            case GB_ACCESS_REGISTER_HL:
+                return gb->hl;
+            case GB_ACCESS_REGISTER_SP:
+                return gb->sp;
+            case GB_ACCESS_REGISTER_PC:
+                return gb->pc;
+            default:
+                break;
+        }
+    }
+    return 0xFFFF;
+}
+
+void GB_write_register(GB_gameboy_t* gb, GB_Register_t reg, uint16_t value)
+{
+    if (gb)
+    {
+        switch (reg)
+        {
+            // 8 bit:
+            case GB_ACCESS_REGISTER_A:
+                gb->af &= 0x00FF;
+                gb->af |= (value << 8) & 0xFF00;
+                break;
+            case GB_ACCESS_REGISTER_F:
+                gb->af &= 0xFF00;
+                gb->af |= (value & 0x00FF);
+                break;
+            case GB_ACCESS_REGISTER_B:
+                gb->bc &= 0x00FF;
+                gb->bc |= (value << 8) & 0xFF00;
+                break;
+            case GB_ACCESS_REGISTER_C:
+                gb->bc &= 0xFF00;
+                gb->bc |= (value & 0x00FF);
+                break;
+            case GB_ACCESS_REGISTER_D:
+                gb->de &= 0x00FF;
+                gb->de |= (value << 8) & 0xFF00;
+                break;
+            case GB_ACCESS_REGISTER_E:
+                gb->de &= 0xFF00;
+                gb->de |= (value & 0x00FF);
+                break;
+            case GB_ACCESS_REGISTER_H:
+                gb->hl &= 0x00FF;
+                gb->hl |= (value << 8) & 0xFF00;
+                break;
+            case GB_ACCESS_REGISTER_L:
+                gb->hl &= 0xFF00;
+                gb->hl |= (value & 0x00FF);
+                break;
+            // 16bit:
+            case GB_ACCESS_REGISTER_AF:
+                gb->af = value;
+                break;
+            case GB_ACCESS_REGISTER_BC:
+                gb->bc = value;
+                break;
+            case GB_ACCESS_REGISTER_DE:
+                gb->de = value;
+                break;
+            case GB_ACCESS_REGISTER_HL:
+                gb->hl = value;
+                break;
+            case GB_ACCESS_REGISTER_SP:
+                gb->sp = value;
+                break;
+            case GB_ACCESS_REGISTER_PC:
+                gb->pc = value;
+                break;
+            default:
+                break;
+        }
+    }
 }
 
 bool GB_is_dma_active(GB_gameboy_t *gb)

@@ -42,6 +42,10 @@ extern "C" {
 #include "workboy.h"
 #include "random.h"
 
+#ifndef GB_DISABLE_WEBSOCKET
+#include "lws.h"
+#endif
+
 #ifdef GB_INTERNAL
 #define STRUCT_VERSION 15
 #endif
@@ -741,11 +745,9 @@ struct GB_gameboy_internal_s {
         GB_execution_callback_t execution_callback;
         GB_lcd_line_callback_t lcd_line_callback;
         GB_lcd_status_callback_t lcd_status_callback;
-               
+
 #ifndef GB_DISABLE_WEBSOCKET
-        struct lws_context* lws_cx;
-        unsigned int lws_rx_buffer_size;
-        unsigned char *lws_rx_buffer;
+        LWS_interface_t* lws;
 #endif
 
 #ifndef GB_DISABLE_DEBUGGER
@@ -987,6 +989,11 @@ void GB_set_execution_callback(GB_gameboy_t *gb, GB_execution_callback_t callbac
 void GB_set_lcd_line_callback(GB_gameboy_t *gb, GB_lcd_line_callback_t callback);
 void GB_set_lcd_status_callback(GB_gameboy_t *gb, GB_lcd_status_callback_t callback);
 
+#ifndef GB_DISABLE_WEBSOCKET
+void GB_set_lws_interface(GB_gameboy_t* gb, LWS_interface_t* lws);
+LWS_interface_t* GB_get_lws_interface(GB_gameboy_t* gb);
+#endif
+
 /* These APIs are used when using internal clock */
 void GB_set_serial_transfer_bit_start_callback(GB_gameboy_t *gb, GB_serial_transfer_bit_start_callback_t callback);
 void GB_set_serial_transfer_bit_end_callback(GB_gameboy_t *gb, GB_serial_transfer_bit_end_callback_t callback);
@@ -1029,9 +1036,6 @@ void GB_clear_battery_dirty(GB_gameboy_t *gb);
 // `title` must be at least 17 bytes in size
 void GB_get_rom_title(GB_gameboy_t *gb, char *title);
 uint32_t GB_get_rom_crc32(GB_gameboy_t *gb);
-
-/* Libwebsockets event handlers. */
-bool GB_lws_service(GB_gameboy_t* gb);
 
 #ifdef GB_INTERNAL
 internal void GB_borrow_sgb_border(GB_gameboy_t *gb);

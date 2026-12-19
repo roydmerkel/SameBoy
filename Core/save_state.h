@@ -50,6 +50,12 @@ static inline uint32_t GB_state_magic(void)
     return 'S4ME';
 }
 
+static inline uint32_t LWS_state_magic(void)
+{
+    if (sizeof(bool) == 1) return 'SAME';
+    return 'S4ME';
+}
+
 /* For internal in-memory save states (rewind, debugger) that do not need BESS */
 internal size_t GB_get_save_state_size_no_bess(GB_gameboy_t *gb);
 internal void GB_save_state_to_buffer_no_bess(GB_gameboy_t *gb, uint8_t *buffer);

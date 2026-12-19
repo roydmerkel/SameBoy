@@ -901,7 +901,11 @@ static void ld_b_b(GB_gameboy_t *gb, uint8_t opcode)
 {
 #ifndef GB_DISABLE_DEBUGGER
     if (gb->has_software_breakpoints) {
+#ifndef GB_DISABLE_WEBSOCKET
+        GB_debugger_break(gb, 0, GB_BREAK_SOFT, 0, 0);
+#else
         GB_debugger_break(gb);
+#endif
     }
 #endif
 }

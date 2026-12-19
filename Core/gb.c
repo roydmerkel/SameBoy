@@ -11,10 +11,6 @@
 #endif
 #include "random.h"
 #include "gb.h"
-#ifndef GB_DISABLE_WEBSOCKET
-#include <libwebsockets.h>
-#include <signal.h>
-#endif
 
 void GB_attributed_logv(GB_gameboy_t *gb, GB_log_attributes_t attributes, const char *fmt, va_list args)
 {
@@ -50,86 +46,6 @@ void GB_log(GB_gameboy_t *gb, const char *fmt, ...)
     va_end(args);
 }
 
-#ifndef GB_DISABLE_WEBSOCKET
-extern const lws_ss_info_t ssi_myss_srv_t;
-
-static const int gb_lws_port = 9000;
-
-static int GB_lws_callback_http(struct lws* wsi, enum lws_callback_reasons reason,
-    void* user, void* in, size_t len)
-{
-    switch (reason) {
-    case LWS_CALLBACK_HTTP:
-        // Serve a simple HTML page or do nothing for raw WS
-        lws_serve_http_file(wsi, "index.html", "text/html", NULL, 0);
-        break;
-    default:
-        break;
-    }
-    return 0;
-}
-
-static int GB_lws_callback_event_protocol(struct lws* wsi, enum lws_callback_reasons reason,
-    void* user, void* in, size_t len)
-{
-    struct lws_context* lws_cx = lws_get_context(wsi);
-    GB_gameboy_t* gb = (GB_gameboy_t*)lws_context_user(lws_cx);
-
-    switch (reason) {
-    case LWS_CALLBACK_ESTABLISHED:
-        lwsl_info("Connection established\n");
-        break;
-
-    case LWS_CALLBACK_RECEIVE:
-        // Receive event packet
-        if (len > 0 && len < gb->lws_rx_buffer_size) {
-            memcpy(gb->lws_rx_buffer, in, len);
-            lwsl_info("Received: %.*s\n", (int)len, (char*)in);
-
-            // Request a writeable callback to send the response
-            lws_callback_on_writable(wsi);
-        }
-        break;
-
-    case LWS_CALLBACK_SERVER_WRITEABLE:
-        // Send event packet back
-        if (len > 0) {
-            int n = lws_write(wsi, gb->lws_rx_buffer, len, LWS_WRITE_TEXT);
-            if (n < 0) {
-                lwsl_err("Write failed\n");
-                return -1;
-            }
-        }
-        break;
-
-    case LWS_CALLBACK_CLOSED:
-        lwsl_info("Connection closed\n");
-        break;
-
-    default:
-        break;
-    }
-    return 0;
-}
-
-static struct lws_protocols gb_lws_protocols[] = {
-    {
-        "http-only",
-        GB_lws_callback_http,
-        0,
-        0
-    },
-    {
-        "event-packet-protocol",
-        GB_lws_callback_event_protocol,
-        0,
-        0
-    },
-    { NULL, NULL, 0, 0 }
-};
-
-#endif
-
 #ifndef GB_DISABLE_DEBUGGER
 static char *default_input_callback(GB_gameboy_t *gb)
 {
@@ -162,7 +78,11 @@ static char *default_input_callback(GB_gameboy_t *gb)
     }
     
     if (expression[0] == '\x03') {
+#ifndef GB_DISABLE_WEBSOCKET
+        GB_debugger_break(gb, 0, GB_BREAK_OTHER, 0, 0);
+#else
         GB_debugger_break(gb);
+#endif
         free(expression);
         return strdup("");
     }
@@ -246,10 +166,6 @@ GB_gameboy_t *GB_alloc(void)
 
 GB_gameboy_t *GB_init(GB_gameboy_t *gb, GB_model_t model)
 {
-#ifndef GB_DISABLE_WEBSOCKET
-    struct lws_context_creation_info info;
-#endif
-
     memset(gb, 0, sizeof(*gb));
     gb->model = model;
     if (GB_is_cgb(gb)) {
@@ -260,16 +176,6 @@ GB_gameboy_t *GB_init(GB_gameboy_t *gb, GB_model_t model)
         gb->ram = malloc(gb->ram_size = 0x2000);
         gb->vram = malloc(gb->vram_size = 0x2000);
     }
-
-#ifndef GB_DISABLE_WEBSOCKET
-    lws_context_info_defaults(&info, NULL);
-    info.port = gb_lws_port;
-    info.protocols = gb_lws_protocols;
-    info.user = (void*)gb;
-
-    gb->lws_cx = lws_create_context(&info);
-    gb->lws_rx_buffer = malloc(gb->lws_rx_buffer_size = 0x400);
-#endif
 
 #ifndef GB_DISABLE_DEBUGGER
     gb->input_callback = default_input_callback;
@@ -316,17 +222,6 @@ void GB_free(GB_gameboy_t *gb)
         free(gb->sgb);
     }
 
-#ifndef GB_DISABLE_WEBSOCKET
-    if (gb->lws_cx) {
-        lws_context_destroy(gb->lws_cx);
-        gb->lws_cx = NULL;
-    }
-    if (gb->lws_rx_buffer) {
-        free(gb->lws_rx_buffer);
-        gb->lws_rx_buffer = NULL;
-    }
-    gb->lws_rx_buffer_size = 0;
-#endif
 #ifndef GB_DISABLE_DEBUGGER
     GB_debugger_clear_symbols(gb);
     if (gb->breakpoints) {
@@ -380,32 +275,6 @@ void GB_load_boot_rom_from_buffer(GB_gameboy_t *gb, const unsigned char *buffer,
     }
     memset(gb->boot_rom, 0xFF, sizeof(gb->boot_rom));
     memcpy(gb->boot_rom, buffer, size);
-}
-
-bool GB_lws_service(GB_gameboy_t* gb)
-{
-#ifndef GB_DISABLE_WEBSOCKET
-    if (gb->lws_cx) {
-        if (lws_service(gb->lws_cx, 0) >= 0) {
-            return true;
-        } else {
-            lws_context_destroy(gb->lws_cx);
-            gb->lws_cx = NULL;
-
-            if (gb->lws_rx_buffer) {
-                free(gb->lws_rx_buffer);
-                gb->lws_rx_buffer = NULL;
-            }
-
-            gb->lws_rx_buffer_size = 0;
-            return false;
-        }
-    } else {
-        return false;
-    }
-#else
-    return true;
-#endif
 }
 
 void GB_borrow_sgb_border(GB_gameboy_t *gb)
@@ -1481,6 +1350,26 @@ void GB_set_serial_transfer_bit_end_callback(GB_gameboy_t *gb, GB_serial_transfe
     }
     gb->serial_transfer_bit_end_callback = callback;
 }
+
+#ifndef GB_DISABLE_WEBSOCKET
+
+void GB_set_lws_interface(GB_gameboy_t* gb, LWS_interface_t* lws)
+{
+    if (gb != NULL && lws != NULL)
+    {
+        gb->lws = lws;
+    }
+}
+
+LWS_interface_t* GB_get_lws_interface(GB_gameboy_t* gb)
+{
+    if (gb != NULL && gb->lws != NULL) {
+        return gb->lws;
+    }
+    return NULL;
+}
+
+#endif
 
 bool GB_serial_get_data_bit(GB_gameboy_t *gb)
 {

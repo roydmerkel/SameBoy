@@ -2,8 +2,31 @@
 #include <stdint.h>
 #include <stdarg.h>
 
+#ifndef GB_DISABLE_WEBSOCKET
+#include <pthread.h>
+#endif
+
+#ifndef GB_DISABLE_WEBSOCKET
+typedef struct listent_s listent_t;
+
+struct listent_s {
+    listent_t* prev;
+    listent_t* next;
+    char content[];
+};
+
+typedef struct {
+    listent_t* first;
+    listent_t* last;
+} fifo_t;
+#endif
+
 #define CON_EOF "\x04"
-bool CON_start(char *(*completer)(const char *substring, uintptr_t *context));
+#ifndef GB_DISABLE_WEBSOCKET
+bool CON_start(char *(*completer)(const char *substring, uintptr_t *context), fifo_t** out_lines, pthread_mutex_t** out_lines_lock, pthread_cond_t** out_lines_cond, void (**out_line_ready_callback)(void), void (**out_add_entry)(fifo_t* fifo, const char* content));
+#else
+bool CON_start(char* (*completer)(const char* substring, uintptr_t* context));
+#endif
 char *CON_readline(const char *prompt);
 char *CON_readline_async(void);
 

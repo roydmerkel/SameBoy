@@ -7,7 +7,21 @@
 
 typedef void (*GB_debugger_reload_callback_t)(GB_gameboy_t *gb);
 
+#ifndef GB_DISABLE_WEBSOCKET
+enum GB_Break_Type_e {
+	GB_BREAK_OTHER = 0,
+	GB_BREAK_READ = 1,
+	GB_BREAK_WRITE = 2,
+	GB_BREAK_EXECUTE = 4,
+	GB_BREAK_SOFT = 8,
+};
+
+typedef enum GB_Break_Type_e GB_Break_Type_t;
+
+void GB_debugger_break(GB_gameboy_t* gb, uint8_t value, GB_Break_Type_t break_type, uint16_t address, uint8_t bank);
+#else
 void GB_debugger_break(GB_gameboy_t *gb);
+#endif
 #ifdef GB_INTERNAL
 bool /* Returns true if debugger waits for more commands. Not relevant for non-GB_INTERNAL */
 #else
@@ -43,6 +57,21 @@ internal bool GB_debugger_evaluate_cheat_filter(GB_gameboy_t *gb, const char *st
 #endif
 
 #else // GB_DISABLE_DEBUGGER
+#ifndef GB_DISABLE_WEBSOCKET
+enum GB_Break_Type_e {
+	GB_BREAK_OTHER = 0,
+	GB_BREAK_READ = 1,
+	GB_BREAK_WRITE = 2,
+	GB_BREAK_EXECUTE = 3,
+	GB_BREAK_SOFT = 4,
+};
+
+typedef enum GB_Break_Type_e GB_Break_Type_t;
+
+#define GB_debugger_break(gb, value, break_type, address, bank) (void)0
+#else
+#define GB_debugger_break(gb) (void)0
+#endif
 #ifdef GB_INTERNAL
 #define GB_debugger_run(gb) (void)0
 #define GB_debugger_handle_async_commands(gb) (void)0
@@ -51,7 +80,6 @@ internal bool GB_debugger_evaluate_cheat_filter(GB_gameboy_t *gb, const char *st
 #define GB_debugger_test_write_watchpoint(gb, addr, value) ((void)addr, (void)value)
 #define GB_debugger_test_read_watchpoint(gb, addr) (void)addr
 #define GB_debugger_add_symbol(gb, bank, address, symbol) ((void)bank, (void)address, (void)symbol)
-#define GB_debugger_break(gb) (void)0
 #endif // GB_INTERNAL
 
 #endif // GB_DISABLE_DEBUGGER

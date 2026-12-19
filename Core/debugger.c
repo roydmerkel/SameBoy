@@ -3,6 +3,10 @@
 #include <stdlib.h>
 #include "gb.h"
 
+#ifndef GB_DISABLE_WEBSOCKET
+#include "lws.h"
+#endif
+
 typedef struct {
     bool has_bank;
     uint16_t bank:9;
@@ -792,7 +796,11 @@ static bool interrupt(GB_gameboy_t *gb, char *arguments, char *modifiers, const 
         return true;
     }
     
+#ifndef GB_DISABLE_WEBSOCKET
+    GB_debugger_break(gb, 0, GB_BREAK_OTHER, 0, 0);
+#else
     GB_debugger_break(gb);
+#endif
     return true;
 }
 
@@ -2422,7 +2430,11 @@ static void test_watchpoint(GB_gameboy_t *gb, uint16_t addr, uint8_t flags, uint
         if (addr > (uint32_t)watchpoint->addr + watchpoint->length + watchpoint->inclusive) continue;
         if (!watchpoint->condition) {
         condition_ok:
+#ifndef GB_DISABLE_WEBSOCKET
+            GB_debugger_break(gb, value, (flags == WATCHPOINT_WRITE) ? GB_BREAK_WRITE : GB_BREAK_READ, addr, bank);
+#else
             GB_debugger_break(gb);
+#endif
             if (flags == WATCHPOINT_READ) {
                 GB_log(gb, "Watchpoint %u: [%s]\n", watchpoint->id, value_to_string(gb, addr, true, false, false));
             }
@@ -2447,7 +2459,11 @@ static void test_watchpoint(GB_gameboy_t *gb, uint16_t addr, uint8_t flags, uint
                                            &error, &conf).value;
         if (error) {
             GB_log(gb, "The condition for watchpoint %u is no longer a valid expression\n", watchpoint->id);
+#ifndef GB_DISABLE_WEBSOCKET
+            GB_debugger_break(gb, value, (flags == WATCHPOINT_WRITE) ? GB_BREAK_WRITE : GB_BREAK_READ, addr, bank);
+#else
             GB_debugger_break(gb);
+#endif
         }
         if (condition) {
             goto condition_ok;
@@ -2608,10 +2624,18 @@ static void noinline debugger_run(GB_gameboy_t *gb)
 
     char *input = NULL;
     if (gb->debug_next_command && gb->debug_call_depth <= 0 && !gb->halted) {
+#ifndef GB_DISABLE_WEBSOCKET
+        GB_debugger_break(gb, 0, GB_BREAK_OTHER, 0, 0);
+#else
         GB_debugger_break(gb);
+#endif
     }
     if (gb->debug_fin_command && gb->debug_call_depth <= -1) {
+#ifndef GB_DISABLE_WEBSOCKET
+        GB_debugger_break(gb, 0, GB_BREAK_OTHER, 0, 0);
+#else
         GB_debugger_break(gb);
+#endif
     }
     if (gb->debug_stopped) {
         if (!gb->help_shown) {
@@ -2626,7 +2650,11 @@ next_command:
     }
     unsigned breakpoint_id = 0;
     if (gb->breakpoints && !gb->debug_stopped && (breakpoint_id = should_break(gb, gb->pc, false))) {
+#ifndef GB_DISABLE_WEBSOCKET
+        GB_debugger_break(gb, 0, GB_BREAK_EXECUTE, gb->pc, bank_for_addr(gb, gb->pc));
+#else
         GB_debugger_break(gb);
+#endif
         GB_log(gb, "Breakpoint %u: PC = %s\n", breakpoint_id, value_to_string(gb, gb->pc, true, false, false));
         GB_cpu_disassemble(gb, gb->pc, 5);
     }
@@ -2637,7 +2665,11 @@ next_command:
 
         bool should_delete_state = true;
         if (jump_to_result == JUMP_TO_BREAK) {
+#ifndef GB_DISABLE_WEBSOCKET
+            GB_debugger_break(gb, 0, GB_BREAK_EXECUTE, address, bank_for_addr(gb, address));
+#else
             GB_debugger_break(gb);
+#endif
             GB_log(gb, "Jumping to breakpoint %u: %s\n", breakpoint_id, value_to_string(gb, address, true, false, false));
             GB_cpu_disassemble(gb, gb->pc, 5);
             gb->non_trivial_jump_breakpoint_occured = false;
@@ -2652,7 +2684,11 @@ next_command:
                 GB_load_state_from_buffer(gb, gb->nontrivial_jump_state, -1);
                 GB_rewind_push(gb);
                 GB_cpu_disassemble(gb, gb->pc, 5);
+#ifndef GB_DISABLE_WEBSOCKET
+                GB_debugger_break(gb, 0, GB_BREAK_EXECUTE, gb->pc, bank_for_addr(gb, gb->pc));
+#else
                 GB_debugger_break(gb);
+#endif
             }
         }
         else if (jump_to_result == JUMP_TO_NONTRIVIAL) {
@@ -2869,11 +2905,58 @@ internal bool GB_debugger_evaluate_cheat_filter(GB_gameboy_t *gb, const char *st
 }
 #endif
 
-void GB_debugger_break(GB_gameboy_t *gb)
+#ifndef GB_DISABLE_WEBSOCKET
+void GB_debugger_break(GB_gameboy_t* gb, uint8_t value, GB_Break_Type_t break_type, uint16_t address, uint8_t bank)
+{
+    gb->debug_stopped = true;
+    update_debug_active(gb);
+    if (gb->debug_active && gb->lws)
+    {
+        LWS_interface_t* lws = gb->lws;
+        if (LWS_lock_queue(lws, true))
+        {
+            if (!LWS_queue_full(lws))
+            {
+                char event[10240] = { 0 };
+                const char* break_type_str;
+                switch (break_type) {
+                case GB_BREAK_OTHER:
+                default:
+                    break_type_str = "OTHER";
+                    break;
+                case GB_BREAK_SOFT:
+                    break_type_str = "SOFT";
+                    break;
+                case GB_BREAK_EXECUTE:
+                    break_type_str = "EXECUTE";
+                    break;
+                case GB_BREAK_WRITE:
+                    break_type_str = "WRITE";
+                    break;
+                case GB_BREAK_READ:
+                    break_type_str = "READ";
+                }
+                snprintf(event, sizeof event / sizeof(char) - 1, "{ \"event\": \"debug_break\", \"break_type\": \"%s\", \"value\": \"\\u%04hx\", \"address\": \"0x%04x\", \"bank\": \"0x%02x\" }", break_type_str, (unsigned short)((unsigned short)value & 0x00FF), address, bank);
+                if (!LWS_queue_message_json(lws, event))
+                {
+                    GB_log(gb, "Failed to enqueue to debug break callback.\n");
+                }
+            }
+            LWS_unlock_queue(lws);
+            GB_log(gb, "after LWS_unlock_queue.\n");
+        }
+        else {
+            GB_log(gb, "Failed to lock queue to debug break callback.\n");
+        }
+    }
+}
+#else
+void GB_debugger_break(GB_gameboy_t* gb)
 {
     gb->debug_stopped = true;
     update_debug_active(gb);
 }
+#endif
 
 bool GB_debugger_is_stopped(GB_gameboy_t *gb)
 {

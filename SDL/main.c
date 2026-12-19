@@ -21,8 +21,34 @@
 #include "windows_associations.h"
 #endif
 
+#ifndef GB_DISABLE_WEBSOCKET
+#ifdef _WIN32
+#include <string.h>
+#define strcasecmpwrap  _stricmp
+#define strncasecmpwrap _strnicmp
+#else
+#include <strings.h>
+#define strcasecmpwrap  strcasecmp
+#define strncasecmpwrap strncasecmp
+#endif
+#include <stdio.h>
+#include <SDL_mutex.h>
+#endif
+
 static bool stop_on_start = false;
 GB_gameboy_t gb;
+#ifndef GB_DISABLE_WEBSOCKET
+LWS_interface_t lws;
+SDL_Thread* lws_thread = NULL;
+bool lws_quit = false;
+
+static pthread_mutex_t* lines_lock = NULL;
+static pthread_cond_t* lines_cond = NULL;
+static fifo_t* lines;
+static void (*line_ready_callback)(void) = NULL;
+static void (*add_entry)(fifo_t* fifo, const char* content) = NULL;
+
+#endif
 static bool paused = false;
 static uint32_t pixel_buffer_1[256 * 224], pixel_buffer_2[256 * 224];
 static uint32_t *active_pixel_buffer = pixel_buffer_1, *previous_pixel_buffer = pixel_buffer_2;
@@ -39,6 +65,19 @@ static SDL_GLContext gl_context = NULL;
 static bool console_supported = false;
 static bool battery_dirty = false;
 static unsigned battery_timer = 0;
+
+#ifndef GB_DISABLE_WEBSOCKET
+int lws_thread_func(void* data)
+{
+    //While the program is not over
+    while (lws_quit == false)
+    {
+        LWS_service(&lws);
+    }
+
+    return 0;
+}
+#endif
 
 bool uses_gl(void)
 {
@@ -127,10 +166,16 @@ retry: {
 #endif
         SDL_Event event;
         SDL_WaitEvent(&event);
+
         if (pending_command == GB_SDL_QUIT_COMMAND) {
             return strdup("c");
         }
         switch (event.type) {
+#ifndef GB_DISABLE_WEBSOCKET
+            case SDL_USEREVENT:
+                handle_lws_sdl_userevent(&(event.user));
+                break;
+#endif
             case SDL_DISPLAYEVENT:
                 update_swap_interval();
                 break;
@@ -340,6 +385,11 @@ static void handle_events(GB_gameboy_t *gb)
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
         switch (event.type) {
+#ifndef GB_DISABLE_WEBSOCKET
+            case SDL_USEREVENT:
+                handle_lws_sdl_userevent(&(event.user));
+                break;
+#endif
             case SDL_DISPLAYEVENT:
                 update_swap_interval();
                 break;
@@ -882,7 +932,12 @@ static void initialize_windows_console(void)
         freopen("CONOUT$", "w", stderr);
         setvbuf(stderr, NULL, _IONBF, 0);
         
+#ifndef GB_DISABLE_WEBSOCKET
+        console_supported = CON_start(completer, &lines, &lines_lock, &lines_cond, &line_ready_callback, &add_entry);
+#else
         console_supported = CON_start(completer);
+#endif
+        
         if (console_supported) {
             configure_console();
         }
@@ -985,6 +1040,13 @@ static bool handle_pending_command(void)
             
         case GB_SDL_QUIT_COMMAND:
             GB_save_battery(&gb, battery_save_path_ptr);
+            if (lws_thread) {
+                int threadReturnValue;
+                SDL_Thread* thread = lws_thread;
+                lws_thread = NULL;
+                lws_quit = true;
+                SDL_WaitThread(thread, &threadReturnValue);
+            }
             exit(0);
         case GB_SDL_DEBUGGER_INTERRUPT_COMMAND:
             if (!GB_is_inited(&gb)) exit(0);
@@ -1005,7 +1067,11 @@ static bool handle_pending_command(void)
             if (console_supported) {
                 CON_print("^C\n");
             }
+#ifndef GB_DISABLE_WEBSOCKET
+            GB_debugger_break(&gb, 0, GB_BREAK_OTHER, 0, 0);
+#else
             GB_debugger_break(&gb);
+#endif
             break;
 #if _WIN32
         case GB_SDL_HIDE_DEBUGGER_COMMAND:
@@ -1167,6 +1233,10 @@ restart:;
     else {
         GB_init(&gb, model);
         
+#ifndef GB_DISABLE_WEBSOCKET
+        GB_set_lws_interface(&gb, &lws);
+#endif
+
         GB_set_boot_rom_load_callback(&gb, load_boot_rom);
         GB_set_vblank_callback(&gb, (GB_vblank_callback_t) vblank);
         GB_set_pixels_output(&gb, active_pixel_buffer);
@@ -1196,7 +1266,11 @@ restart:;
     }
     if (stop_on_start) {
         stop_on_start = false;
+#ifndef GB_DISABLE_WEBSOCKET
+        GB_debugger_break(&gb, 0, GB_BREAK_OTHER, 0, 0);
+#else
         GB_debugger_break(&gb);
+#endif
     }
 
     bool error = false;
@@ -1273,9 +1347,9 @@ restart:;
 
     /* Run emulation */
     while (true) {
-        GB_lws_service(&gb);
         if (paused || rewind_paused) {
             SDL_WaitEvent(NULL);
+
             handle_events(&gb);
         }
         else {
@@ -1443,8 +1517,2537 @@ int raise(int signal)
 }
 #endif
 
+#ifndef GB_DISABLE_WEBSOCKET
+struct Event_Test_Data_s {
+    char value[1024];
+};
+
+typedef struct Event_Test_Data_s Event_Test_Data_t;
+
+struct Event_Load_Rom_Data_s {
+    char path[1024];
+};
+
+typedef struct Event_Load_Rom_Data_s Event_Load_Rom_Data_t;
+
+struct Event_Hard_Reset_Data_s {
+};
+
+typedef struct Event_Hard_Reset_Data_s Event_Hard_Reset_Data_t;
+
+struct Event_Hard_Pause_Data_s {
+};
+
+typedef struct Event_Hard_Pause_Data_s Event_Hard_Pause_Data_t;
+
+struct Event_Debug_Continue_Data_s {
+};
+
+typedef struct Event_Debug_Continue_Data_s Event_Debug_Continue_Data_t;
+
+struct Event_Debug_Break_Data_s {
+};
+
+typedef struct Event_Debug_Break_Data_s Event_Debug_Break_Data_t;
+
+struct Event_Set_Memory_Breakpoint_Data_s {
+    unsigned char from_bank;
+    bool has_from_bank;
+    unsigned char to_bank;
+    bool has_to_bank;
+    unsigned short from_address;
+    unsigned short to_address;
+    bool has_to;
+    bool inclusive;
+    unsigned char break_type;
+};
+
+typedef struct Event_Set_Memory_Breakpoint_Data_s Event_Set_Memory_Breakpoint_Data_t;
+
+struct Event_Get_Register_Value_Data_s {
+    unsigned char reg[3];
+};
+
+typedef struct Event_Get_Register_Value_Data_s Event_Get_Register_Value_Data_t;
+
+struct Event_Set_Register_Value_Data_s {
+    unsigned char reg[3];
+    uint16_t value;
+};
+
+typedef struct Event_Set_Register_Value_Data_s Event_Set_Register_Value_Data_t;
+
+struct Event_Set_Memory_Data_s {
+    unsigned short address;
+    unsigned char bank;
+    bool has_bank;
+    uint16_t value;
+};
+
+typedef struct Event_Set_Memory_Data_s Event_Set_Memory_Data_t;
+
+struct Event_Get_Memory_Data_s {
+    unsigned short address;
+    unsigned char bank;
+    bool has_bank;
+};
+
+typedef struct Event_Get_Memory_Data_s Event_Get_Memory_Data_t;
+
+union EventData_u {
+    Event_Test_Data_t test;
+    Event_Load_Rom_Data_t load_rom;
+    Event_Hard_Reset_Data_t hard_reset;
+    Event_Hard_Pause_Data_t hard_pause;
+    Event_Debug_Continue_Data_t debug_continue;
+    Event_Debug_Break_Data_t debug_break;
+    Event_Set_Memory_Breakpoint_Data_t set_memory_breakpoint;
+    Event_Get_Register_Value_Data_t get_register_value;
+    Event_Set_Register_Value_Data_t set_register_value;
+    Event_Set_Memory_Data_t set_memory;
+    Event_Get_Memory_Data_t get_memory;
+};
+
+typedef union EventData_u EventData_t;
+
+struct EventLookup_s {
+    char *event_id;
+    bool (*validate_fn)(LWS_interface_t* lws, cJSON *json);
+    bool (*parse_fn)(LWS_interface_t* lws, cJSON* json, EventData_t*obj_out);
+    void (*debug_print_fn)(LWS_interface_t* lws, EventData_t* obj);
+    bool (*execute_fn)(LWS_interface_t* lws, EventData_t* obj);
+};
+
+typedef struct EventLookup_s EventLookup_t;
+
+#define PROP_INVALID_NULL (1 << 0)
+#define PROP_BOOL (1 << 1)
+#define PROP_STRING (1 << 2)
+#define PROP_NUMBER (1 << 3)
+#define PROP_ARRAY (1 << 4)
+#define PROP_OBJECT (1 << 5)
+#define PROP_RAW (1 << 6)
+
+struct User_Event_Json_Expected_Input_s;
+typedef struct User_Event_Json_Expected_Input_s User_Event_Json_Expected_Input_t;
+
+struct User_Event_Json_Input_s;
+typedef struct User_Event_Json_Input_s User_Event_Json_Input_t;
+
+struct User_Event_Json_Expected_Input_s {
+    const User_Event_Json_Expected_Input_t** children;
+    const char* property_name;
+    const bool mandatory;
+    const unsigned char expected_prop_type;
+    const unsigned char expected_array_member_types;
+};
+
+struct User_Event_Json_Input_s {
+    const User_Event_Json_Expected_Input_t* expected;
+    User_Event_Json_Input_t** children;
+    bool found;
+    unsigned char prop_type;
+    unsigned char array_member_types;
+    cJSON* prop_json;
+};
+
+static bool validate_lws_user_event_generic(const char* user_data_type, cJSON* json, const User_Event_Json_Expected_Input_t** expected_state, User_Event_Json_Input_t** input_state);
+
+static void lower_string(char* str) {
+    for (char* p = str; *p; ++p)
+        *p = tolower(*p);
+}
+
+static bool validate_lws_user_event_generic(const char * user_data_type, cJSON* json, const User_Event_Json_Expected_Input_t** expected_state, User_Event_Json_Input_t** input_state)
+{
+    if (json != NULL && expected_state && input_state)
+    {
+        const User_Event_Json_Expected_Input_t** expected;
+        User_Event_Json_Input_t** input;
+        cJSON* child;
+        char* property_name;
+        cJSON_ObjectPropertiesForEach(child, json, property_name)
+        {
+            bool found = false;
+            for (expected = expected_state, input = input_state; *expected != NULL && *input != NULL; expected++, input++)
+            {
+                if (strcasecmp((*expected)->property_name, property_name) == 0)
+                {
+                    found = true;
+                    (*input)->found = true;
+                    (*input)->prop_json = child;
+                    (*input)->prop_type = 0;
+
+                    if (cJSON_IsInvalid(child) || cJSON_IsNull(child)) {
+                        (*input)->prop_type |= PROP_INVALID_NULL;
+                    }
+                    if (cJSON_IsFalse(child) || cJSON_IsTrue(child) || cJSON_IsBool(child)) {
+                        (*input)->prop_type |= PROP_BOOL;
+                    }
+                    if (cJSON_IsNumber(child)) {
+                        (*input)->prop_type |= PROP_NUMBER;
+                    }
+                    if (cJSON_IsString(child)) {
+                        (*input)->prop_type |= PROP_STRING;
+                    }
+                    if (cJSON_IsArray(child)) {
+                        (*input)->prop_type |= PROP_ARRAY;
+                    }
+                    if (cJSON_IsObject(child)) {
+                        (*input)->prop_type |= PROP_OBJECT;
+                    }
+                    if (cJSON_IsRaw(child)) {
+                        (*input)->prop_type |= PROP_RAW;
+                    }
+                    break;
+                }
+            }
+            if (!found)
+            {
+                fprintf(stderr, "[SDL] unexpected user %s property: %s\n", user_data_type, property_name);
+                return false;
+            }
+        }
+        for (expected = expected_state, input = input_state; *expected != NULL && *input != NULL; expected++, input++)
+        {
+            if ((*expected)->mandatory)
+            {
+                if ((*input)->found == false)
+                {
+                    fprintf(stderr, "[SDL] missing user %s property: %s\n", user_data_type, (*expected)->property_name);
+                    return false;
+                }
+            }
+            if ((((*expected)->expected_prop_type) | ((*input)->prop_type)) == 0)
+            {
+                fprintf(stderr, "[SDL] invalid user %s property: %s\n", user_data_type, (*expected)->property_name);
+                return false;
+            }
+        }
+        for (expected = expected_state, input = input_state; *expected != NULL && *input != NULL; expected++, input++)
+        {
+            if ((*input)->prop_json && (*expected)->children != NULL && (*input)->children != NULL)
+            {
+                if (!validate_lws_user_event_generic(user_data_type, (*input)->prop_json, (*expected)->children, (*input)->children))
+                {
+                    return false;
+                }
+            }
+            if ((*input)->prop_json && ((*input)->prop_type & PROP_ARRAY) != 0) {
+                cJSON_ArrayForEach(child, (*input)->prop_json)
+                {
+                    unsigned char prop_type = 0;
+                    if (cJSON_IsInvalid(child) || cJSON_IsNull(child)) {
+                        prop_type |= PROP_INVALID_NULL;
+                    }
+                    if (cJSON_IsFalse(child) || cJSON_IsTrue(child) || cJSON_IsBool(child)) {
+                        prop_type |= PROP_BOOL;
+                    }
+                    if (cJSON_IsNumber(child)) {
+                        prop_type |= PROP_NUMBER;
+                    }
+                    if (cJSON_IsString(child)) {
+                        prop_type |= PROP_STRING;
+                    }
+                    if (cJSON_IsArray(child)) {
+                        prop_type |= PROP_ARRAY;
+                    }
+                    if (cJSON_IsObject(child)) {
+                        prop_type |= PROP_OBJECT;
+                    }
+                    if (cJSON_IsRaw(child)) {
+                        prop_type |= PROP_RAW;
+                    }
+                    if ((prop_type & (*expected)->expected_array_member_types) == 0)
+                    {
+                        fprintf(stderr, "[SDL] invalid user %s array property: %s\n", user_data_type, (*expected)->property_name);
+                        return false;
+                    }
+                }
+            }
+        }
+
+        return true;
+    }
+    return false;
+}
+
+static bool validate_lws_user_test_event(LWS_interface_t* lws, cJSON* json)
+{
+    static const User_Event_Json_Expected_Input_t expected_0 = {
+            NULL,
+            "event",
+            true,
+            PROP_STRING,
+            0,
+    };
+    static const User_Event_Json_Expected_Input_t expected_1 = {
+            NULL,
+            "value",
+            true,
+            PROP_STRING | PROP_NUMBER,
+            0,
+    };
+    static const User_Event_Json_Expected_Input_t* expected[] = {
+        &expected_0,
+        &expected_1,
+        NULL,
+    };
+
+    User_Event_Json_Input_t input_0 = {
+        &expected_0,
+        NULL,
+        false,
+        0,
+        0,
+        NULL,
+    };
+    User_Event_Json_Input_t input_1 = {
+        &expected_1,
+        NULL,
+        false,
+        0,
+        0,
+        NULL,
+    };
+    User_Event_Json_Input_t* input[] = {
+        &input_0,
+        &input_1,
+        NULL,
+    };
+
+    return validate_lws_user_event_generic("test", json, expected, input);
+}
+
+static bool parse_lws_user_test_event(LWS_interface_t* lws, cJSON* json, EventData_t* obj_out)
+{
+    if (obj_out) {
+        cJSON* value_obj = cJSON_GetObjectItemCaseSensitive(json, "value");
+        if (value_obj) {
+            char* value;
+            char num_value[1024] = { '\0' };
+            if (cJSON_IsString(value_obj))
+                value = cJSON_GetStringValue(value_obj);
+            else
+            {
+                snprintf(num_value, sizeof num_value / sizeof(char) - 1, "%lf", cJSON_GetNumberValue(value_obj));
+                value = num_value;
+            }
+            if (strlen(value) < sizeof obj_out->test.value / sizeof(char)) {
+                memset(obj_out->test.value, '\0', sizeof obj_out->test.value);
+                strncpy(obj_out->test.value, value, sizeof obj_out->test.value / sizeof(char) - 1);
+
+                return true;
+            }
+            else {
+                fprintf(stderr, "[SDL] user data value is too long: \"%s\"\n", value);
+            }
+        }
+        else {
+            fprintf(stderr, "[SDL] user data value field can't be read\n");
+        }
+    }
+    return false;
+}
+
+static void debug_print_lws_user_test_event(LWS_interface_t* lws, EventData_t* obj)
+{
+    fprintf(stderr, "[SDL] test event received: %s\n", obj->test.value);
+}
+
+static bool execute_lws_user_test_event(LWS_interface_t* lws, EventData_t* obj)
+{
+    return false;
+}
+
+static bool validate_lws_user_load_rom_event(LWS_interface_t* lws, cJSON* json)
+{
+    static const User_Event_Json_Expected_Input_t expected_0 = {
+            NULL,
+            "event",
+            true,
+            PROP_STRING,
+            0,
+    };
+    static const User_Event_Json_Expected_Input_t expected_1 = {
+            NULL,
+            "path",
+            true,
+            PROP_STRING,
+            0,
+    };
+    static const User_Event_Json_Expected_Input_t* expected[] = {
+        &expected_0,
+        &expected_1,
+        NULL,
+    };
+
+    User_Event_Json_Input_t input_0 = {
+        &expected_0,
+        NULL,
+        false,
+        0,
+        0,
+        NULL,
+    };
+    User_Event_Json_Input_t input_1 = {
+        &expected_1,
+        NULL,
+        false,
+        0,
+        0,
+        NULL,
+    };
+    User_Event_Json_Input_t* input[] = {
+        &input_0,
+        &input_1,
+        NULL,
+    };
+
+    return validate_lws_user_event_generic("load_rom", json, expected, input);
+}
+
+static bool parse_lws_user_load_rom_event(LWS_interface_t* lws, cJSON* json, EventData_t* obj_out)
+{
+    if (obj_out) {
+        cJSON* path_obj = cJSON_GetObjectItemCaseSensitive(json, "path");
+
+        if (path_obj) {
+            char* path = cJSON_GetStringValue(path_obj);
+            if (strlen(path) < sizeof obj_out->load_rom.path / sizeof(char)) {
+                SDL_RWops* rw = SDL_RWFromFile(path, "rb");
+
+                if (rw != NULL) {
+                    SDL_RWclose(rw);
+
+                    memset(obj_out->load_rom.path, '\0', sizeof obj_out->load_rom.path);
+                    strncpy(obj_out->load_rom.path, path, sizeof obj_out->load_rom.path / sizeof(char) - 1);
+                    return true;
+                }
+                else {
+                    fprintf(stderr, "[SDL] load_rom path provided doesn't exist, or can't be read: %s\n", path);
+                }
+            }
+            else {
+                fprintf(stderr, "[SDL] load_rom path provided is too long: %s\n", path);
+            }
+        }
+        else {
+            fprintf(stderr, "[SDL] can't load path from json for load_rom event\n");
+        }
+    }
+    return false;
+}
+
+static void debug_print_lws_user_load_rom_event(LWS_interface_t* lws, EventData_t* obj)
+{
+    fprintf(stderr, "[SDL] load_rom event received: %s\n", obj->load_rom.path);
+}
+
+static bool execute_lws_user_load_rom_event(LWS_interface_t* lws, EventData_t* obj)
+{
+    // Check if a file exists using SDL2
+    if (obj) {
+        SDL_Event event;
+
+        SDL_zero(event);
+        event.type = SDL_DROPFILE;
+        event.drop.windowID = SDL_GetWindowID(window);
+        event.drop.file = SDL_strdup(obj->load_rom.path);
+        SDL_PushEvent(&event);
+
+        return true;
+    }
+    return false;
+}
+
+static bool validate_lws_user_hard_reset_event(LWS_interface_t* lws, cJSON* json)
+{
+    static const User_Event_Json_Expected_Input_t expected_0 = {
+            NULL,
+            "event",
+            true,
+            PROP_STRING,
+            0,
+    };
+    static const User_Event_Json_Expected_Input_t* expected[] = {
+        &expected_0,
+        NULL,
+    };
+
+    User_Event_Json_Input_t input_0 = {
+        &expected_0,
+        NULL,
+        false,
+        0,
+        0,
+        NULL,
+    };
+    User_Event_Json_Input_t* input[] = {
+        &input_0,
+        NULL,
+    };
+
+    return validate_lws_user_event_generic("hard_reset", json, expected, input);
+}
+
+static bool parse_lws_user_hard_reset_event(LWS_interface_t* lws, cJSON* json, EventData_t* obj_out)
+{
+    if (obj_out) {
+        return true;
+    }
+    return false;
+}
+
+static void debug_print_lws_user_hard_reset_event(LWS_interface_t* lws, EventData_t* obj)
+{
+    fprintf(stderr, "[SDL] hard_reset event received\n");
+}
+
+static bool execute_lws_user_hard_reset_event(LWS_interface_t* lws, EventData_t* obj)
+{
+    pending_command = GB_SDL_RESET_COMMAND;
+    return true;
+}
+
+static bool validate_lws_user_hard_pause_event(LWS_interface_t* lws, cJSON* json)
+{
+    static const User_Event_Json_Expected_Input_t expected_0 = {
+            NULL,
+            "event",
+            true,
+            PROP_STRING,
+            0,
+    };
+    static const User_Event_Json_Expected_Input_t* expected[] = {
+        &expected_0,
+        NULL,
+    };
+
+    User_Event_Json_Input_t input_0 = {
+        &expected_0,
+        NULL,
+        false,
+        0,
+        0,
+        NULL,
+    };
+    User_Event_Json_Input_t* input[] = {
+        &input_0,
+        NULL,
+    };
+
+    return validate_lws_user_event_generic("hard_pause", json, expected, input);
+}
+
+static bool parse_lws_user_hard_pause_event(LWS_interface_t* lws, cJSON* json, EventData_t* obj_out)
+{
+    if (obj_out) {
+        return true;
+    }
+    return false;
+}
+
+static void debug_print_lws_user_hard_pause_event(LWS_interface_t* lws, EventData_t* obj)
+{
+    fprintf(stderr, "[SDL] hard_pause event received\n");
+}
+
+static bool execute_lws_user_hard_pause_event(LWS_interface_t* lws, EventData_t* obj)
+{
+    if (lws) {
+        GB_gameboy_t* gb = LWS_get_gb(lws);
+        if (gb) {
+            paused = !paused;
+            if (paused) {
+                GB_save_battery(gb, battery_save_path_ptr);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool validate_lws_user_debug_continue_event(LWS_interface_t* lws, cJSON* json)
+{
+    static const User_Event_Json_Expected_Input_t expected_0 = {
+            NULL,
+            "event",
+            true,
+            PROP_STRING,
+            0,
+    };
+    static const User_Event_Json_Expected_Input_t* expected[] = {
+        &expected_0,
+        NULL,
+    };
+
+    User_Event_Json_Input_t input_0 = {
+        &expected_0,
+        NULL,
+        false,
+        0,
+        0,
+        NULL,
+    };
+    User_Event_Json_Input_t* input[] = {
+        &input_0,
+        NULL,
+    };
+
+    return validate_lws_user_event_generic("debug_continue", json, expected, input);
+}
+
+static bool parse_lws_user_debug_continue_event(LWS_interface_t* lws, cJSON* json, EventData_t* obj_out)
+{
+    if (obj_out) {
+        return true;
+    }
+    return false;
+}
+
+static void debug_print_lws_user_debug_continue_event(LWS_interface_t* lws, EventData_t* obj)
+{
+    fprintf(stderr, "[SDL] debug_continue event received\n");
+}
+
+static bool execute_lws_user_debug_continue_event(LWS_interface_t* lws, EventData_t* obj)
+{
+    if (lws) {
+        if (lines_lock && lines_cond)
+        {
+            pthread_mutex_lock(lines_lock);
+            add_entry(lines, "continue");
+            pthread_cond_signal(lines_cond);
+            pthread_mutex_unlock(lines_lock);
+            if (line_ready_callback) {
+                line_ready_callback();
+            }
+
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool validate_lws_user_debug_break_event(LWS_interface_t* lws, cJSON* json)
+{
+    static const User_Event_Json_Expected_Input_t expected_0 = {
+            NULL,
+            "event",
+            true,
+            PROP_STRING,
+            0,
+    };
+    static const User_Event_Json_Expected_Input_t* expected[] = {
+        &expected_0,
+        NULL,
+    };
+
+    User_Event_Json_Input_t input_0 = {
+        &expected_0,
+        NULL,
+        false,
+        0,
+        0,
+        NULL,
+    };
+    User_Event_Json_Input_t* input[] = {
+        &input_0,
+        NULL,
+    };
+
+    return validate_lws_user_event_generic("debug_break", json, expected, input);
+}
+
+static bool parse_lws_user_debug_break_event(LWS_interface_t* lws, cJSON* json, EventData_t* obj_out)
+{
+    if (obj_out) {
+        return true;
+    }
+    return false;
+}
+
+static void debug_print_lws_user_debug_break_event(LWS_interface_t* lws, EventData_t* obj)
+{
+    fprintf(stderr, "[SDL] debug_break event received\n");
+}
+
+static bool execute_lws_user_debug_break_event(LWS_interface_t* lws, EventData_t* obj)
+{
+    if (lws) {
+        GB_gameboy_t* gb = LWS_get_gb(lws);
+        if (gb) {
+            GB_debugger_break(gb, 0, GB_BREAK_OTHER, 0, 0);
+
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool validate_lws_user_set_memory_breakpoint_event(LWS_interface_t* lws, cJSON* json)
+{
+    static const User_Event_Json_Expected_Input_t expected_0 = {
+            NULL,
+            "event",
+            true,
+            PROP_STRING,
+            0,
+    };
+    static const User_Event_Json_Expected_Input_t expected_1_0 = {
+            NULL,
+            "bank",
+            false,
+            PROP_STRING | PROP_NUMBER,
+            0,
+    };
+    static const User_Event_Json_Expected_Input_t expected_1_1 = {
+            NULL,
+            "address",
+            true,
+            PROP_STRING | PROP_NUMBER,
+            0,
+    };
+    static const User_Event_Json_Expected_Input_t* expected_1_children[] = {
+        &expected_1_0,
+        &expected_1_1,
+        NULL
+    };
+    static const User_Event_Json_Expected_Input_t expected_1 = {
+            expected_1_children,
+            "from",
+            true,
+            PROP_OBJECT,
+            0,
+    };
+    static const User_Event_Json_Expected_Input_t expected_2_0 = {
+            NULL,
+            "bank",
+            false,
+            PROP_STRING | PROP_NUMBER,
+            0,
+    };
+    static const User_Event_Json_Expected_Input_t expected_2_1 = {
+            NULL,
+            "address",
+            true,
+            PROP_STRING | PROP_NUMBER,
+            0,
+    };
+    static const User_Event_Json_Expected_Input_t* expected_2_children[] = {
+        &expected_2_0,
+        &expected_2_1,
+        NULL
+    };
+    static const User_Event_Json_Expected_Input_t expected_2 = {
+            expected_2_children,
+            "to",
+            false,
+            PROP_OBJECT,
+            0,
+    };
+    static const User_Event_Json_Expected_Input_t expected_3 = {
+            NULL,
+            "inclusive",
+            false,
+            PROP_BOOL,
+            0,
+    };
+    static const User_Event_Json_Expected_Input_t expected_4 = {
+            NULL,
+            "break_type",
+            false,
+            PROP_STRING | PROP_ARRAY,
+            PROP_STRING,
+    };
+
+    static const User_Event_Json_Expected_Input_t* expected[] = {
+        &expected_0,
+        &expected_1,
+        &expected_2,
+        &expected_3,
+        &expected_4,
+        NULL,
+    };
+
+    User_Event_Json_Input_t input_0 = {
+            &expected_0,
+            NULL,
+            false,
+            0,
+            0,
+            NULL,
+    };
+    User_Event_Json_Input_t input_1_0 = {
+            &expected_1_0,
+            NULL,
+            false,
+            0,
+            0,
+            NULL,
+    };
+    User_Event_Json_Input_t input_1_1 = {
+            &expected_1_1,
+            NULL,
+            false,
+            0,
+            0,
+            NULL,
+    };
+    User_Event_Json_Input_t* input_1_children[] = {
+        &input_1_0,
+        &input_1_1,
+        NULL
+    };
+    User_Event_Json_Input_t input_1 = {
+            &expected_1,
+            input_1_children,
+            false,
+            0,
+            0,
+            NULL,
+    };
+    User_Event_Json_Input_t input_2_0 = {
+            &expected_2_0,
+            NULL,
+            false,
+            0,
+            0,
+            NULL,
+    };
+    User_Event_Json_Input_t input_2_1 = {
+            &expected_2_1,
+            NULL,
+            false,
+            0,
+            0,
+            NULL,
+    };
+    User_Event_Json_Input_t* input_2_children[] = {
+        &input_2_0,
+        &input_2_1,
+        NULL
+    };
+    User_Event_Json_Input_t input_2 = {
+            &expected_2,
+            input_2_children,
+            false,
+            0,
+            0,
+            NULL,
+    };
+    User_Event_Json_Input_t input_3 = {
+            &expected_3,
+            NULL,
+            false,
+            0,
+            0,
+            NULL,
+    };
+    User_Event_Json_Input_t input_4 = {
+            &expected_4,
+            NULL,
+            false,
+            0,
+            0,
+            NULL,
+    };
+
+    User_Event_Json_Input_t* input[] = {
+        &input_0,
+        &input_1,
+        &input_2,
+        &input_3,
+        &input_4,
+        NULL,
+    };
+
+    return validate_lws_user_event_generic("set_memory_breakpoint", json, expected, input);
+}
+
+static bool parse_lws_user_set_memory_breakpoint_event(LWS_interface_t* lws, cJSON* json, EventData_t* obj_out)
+{
+    if (json != NULL && obj_out != NULL) {
+        cJSON *from = cJSON_GetObjectItem(json, "from");
+        cJSON* to = cJSON_GetObjectItem(json, "to");
+        cJSON* inclusive = cJSON_GetObjectItem(json, "inclusive");
+        cJSON* break_type = cJSON_GetObjectItem(json, "break_type");
+
+        memset(&obj_out->set_memory_breakpoint, '\0', sizeof obj_out->set_memory_breakpoint);
+        if (from != NULL)
+        {
+            cJSON* bank = cJSON_GetObjectItem(from, "bank");
+            cJSON* address = cJSON_GetObjectItem(from, "address");
+            
+            if (bank != NULL) {
+                obj_out->set_memory_breakpoint.has_from_bank = true;
+                if (cJSON_IsNumber(bank))
+                {
+                    double bank_number = cJSON_GetNumberValue(bank);
+                    obj_out->set_memory_breakpoint.from_bank = (unsigned char)lround(bank_number);
+                }
+                else
+                {
+                    char* bank_number_str = cJSON_GetStringValue(bank);
+                    lower_string(bank_number_str);
+                    if(strncmp(bank_number_str, "0x", 2)) {
+                        unsigned long long int bank_number = 0;
+                        sscanf(bank_number_str, "0x%llx", &bank_number);
+                        obj_out->set_memory_breakpoint.from_bank = (unsigned char)(bank_number & 0xFFULL);
+                    }
+                    else {
+                        double bank_number = 0;
+                        sscanf(bank_number_str, "%lf", &bank_number);
+                        obj_out->set_memory_breakpoint.from_bank = (unsigned char)lround(bank_number);
+                    }
+                }
+            }
+            if (cJSON_IsNumber(address))
+            {
+                double address_number = cJSON_GetNumberValue(address);
+                obj_out->set_memory_breakpoint.from_address = (unsigned short)lround(address_number);
+            }
+            else
+            {
+                char* address_nummber_str = cJSON_GetStringValue(address);
+                lower_string(address_nummber_str);
+                if (strncmp(address_nummber_str, "0x", 2)) {
+                    unsigned long long int address_number = 0;
+                    sscanf(address_nummber_str, "0x%llx", &address_number);
+                    obj_out->set_memory_breakpoint.from_address = (unsigned short)(address_number & 0xFFFFULL);
+                }
+                else {
+                    double address_number = 0;
+                    sscanf(address_nummber_str, "%lf", &address_number);
+                    obj_out->set_memory_breakpoint.from_address = (unsigned short)lround(address_number);
+                }
+            }
+        }
+
+        if (to != NULL) {
+            cJSON* bank = cJSON_GetObjectItem(to, "bank");
+            cJSON* address = cJSON_GetObjectItem(to, "address");
+
+            obj_out->set_memory_breakpoint.has_to = true;
+            if (bank != NULL) {
+                obj_out->set_memory_breakpoint.has_to_bank = true;
+                if (cJSON_IsNumber(bank))
+                {
+                    double bank_number = cJSON_GetNumberValue(bank);
+                    obj_out->set_memory_breakpoint.to_bank = (unsigned char)lround(bank_number);
+                }
+                else
+                {
+                    char* bank_number_str = cJSON_GetStringValue(bank);
+                    lower_string(bank_number_str);
+                    if (strncmp(bank_number_str, "0x", 2)) {
+                        unsigned long long int bank_number = 0;
+                        sscanf(bank_number_str, "0x%llx", &bank_number);
+                        obj_out->set_memory_breakpoint.to_bank = (unsigned char)(bank_number & 0xFFULL);
+                    }
+                    else {
+                        double bank_number = 0;
+                        sscanf(bank_number_str, "%lf", &bank_number);
+                        obj_out->set_memory_breakpoint.to_bank = (unsigned char)lround(bank_number);
+                    }
+                }
+            }
+            if (cJSON_IsNumber(address))
+            {
+                double address_number = cJSON_GetNumberValue(address);
+                obj_out->set_memory_breakpoint.to_address = (unsigned short)lround(address_number);
+            }
+            else
+            {
+                char* address_nummber_str = cJSON_GetStringValue(address);
+                lower_string(address_nummber_str);
+                if (strncmp(address_nummber_str, "0x", 2)) {
+                    unsigned long long int address_number = 0;
+                    sscanf(address_nummber_str, "0x%llx", &address_number);
+                    obj_out->set_memory_breakpoint.to_address = (unsigned short)(address_number & 0xFFFFULL);
+                }
+                else {
+                    double address_number = 0;
+                    sscanf(address_nummber_str, "%lf", &address_number);
+                    obj_out->set_memory_breakpoint.to_address = (unsigned short)lround(address_number);
+                }
+            }
+        }
+
+        if (inclusive != NULL) {
+            if (cJSON_IsTrue(inclusive)) {
+                obj_out->set_memory_breakpoint.inclusive = true;
+            }
+            else {
+                obj_out->set_memory_breakpoint.inclusive = false;
+            }
+        }
+
+        if (break_type != NULL) {
+            obj_out->set_memory_breakpoint.break_type = 0;
+            if (cJSON_IsString(break_type)) {
+                char* break_type_str = cJSON_GetStringValue(break_type);
+
+                if (stricmp(break_type_str, "read") == 0) {
+                    obj_out->set_memory_breakpoint.break_type |= GB_BREAK_READ;
+                }
+                else if (stricmp(break_type_str, "write") == 0) {
+                    obj_out->set_memory_breakpoint.break_type |= GB_BREAK_WRITE;
+                }
+                else if (stricmp(break_type_str, "execute") == 0) {
+                    obj_out->set_memory_breakpoint.break_type |= GB_BREAK_EXECUTE;
+                }
+                else {
+                    fprintf(stderr, "[SDL] set_memory_breakpoint unexpected break type received: %s\n", break_type_str);
+                    return false;
+                }
+            }
+            else {
+                cJSON* child;
+
+                cJSON_ArrayForEach(child, break_type)
+                {
+                    char* break_type_str = cJSON_GetStringValue(child);
+
+                    if (stricmp(break_type_str, "read") == 0) {
+                        obj_out->set_memory_breakpoint.break_type |= GB_BREAK_READ;
+                    }
+                    else if (stricmp(break_type_str, "write") == 0) {
+                        obj_out->set_memory_breakpoint.break_type |= GB_BREAK_WRITE;
+                    }
+                    else if (stricmp(break_type_str, "execute") == 0) {
+                        obj_out->set_memory_breakpoint.break_type |= GB_BREAK_EXECUTE;
+                    }
+                    else {
+                        fprintf(stderr, "[SDL] set_memory_breakpoint unexpected break type received: %s\n", break_type_str);
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+static void debug_print_lws_user_set_memory_breakpoint_event(LWS_interface_t* lws, EventData_t* obj)
+{
+    fprintf(stderr, "[SDL] set_memory_breakpoint event received: ");
+
+    if ((obj->set_memory_breakpoint.break_type & (GB_BREAK_READ | GB_BREAK_WRITE)) != 0)
+    {
+        if ((obj->set_memory_breakpoint.break_type & (GB_BREAK_READ | GB_BREAK_WRITE)) == (GB_BREAK_READ | GB_BREAK_WRITE)) {
+            fprintf(stderr, "watch/rw ");
+        }
+        else if ((obj->set_memory_breakpoint.break_type & GB_BREAK_READ) == GB_BREAK_READ) {
+            fprintf(stderr, "watch/r ");
+        }
+        else {
+            fprintf(stderr, "watch/w ");
+        }
+        if (obj->set_memory_breakpoint.has_from_bank) {
+            fprintf(stderr, "$%02hx:", ((unsigned short)(obj->set_memory_breakpoint.from_bank) & 0xff));
+        }
+        fprintf(stderr, "$%04hx", obj->set_memory_breakpoint.from_address);
+        if (obj->set_memory_breakpoint.has_to) {
+            fprintf(stderr, " to ");
+            if (obj->set_memory_breakpoint.has_to_bank) {
+                fprintf(stderr, "$%02hx:", obj->set_memory_breakpoint.to_bank);
+            }
+            fprintf(stderr, "$%04hx", obj->set_memory_breakpoint.to_address);
+        }
+        if (obj->set_memory_breakpoint.inclusive) {
+            fprintf(stderr, " inclusive");
+        }
+        fprintf(stderr, "\n");
+    }
+
+    if ((obj->set_memory_breakpoint.break_type & GB_BREAK_EXECUTE) == GB_BREAK_EXECUTE)
+    {
+        fprintf(stderr, "breakpoint ");
+        if (obj->set_memory_breakpoint.has_from_bank) {
+            fprintf(stderr, "$%02hx:", ((unsigned short)(obj->set_memory_breakpoint.from_bank) & 0xff));
+        }
+        fprintf(stderr, "$%04hx", obj->set_memory_breakpoint.from_address);
+        if (obj->set_memory_breakpoint.has_to) {
+            fprintf(stderr, " to ");
+            if (obj->set_memory_breakpoint.has_to_bank) {
+                fprintf(stderr, "$%02hx:", obj->set_memory_breakpoint.to_bank);
+            }
+            fprintf(stderr, "$%04hx", obj->set_memory_breakpoint.to_address);
+        }
+        if (obj->set_memory_breakpoint.inclusive) {
+            fprintf(stderr, " inclusive");
+        }
+        fprintf(stderr, "\n");
+    }
+}
+
+static bool execute_lws_user_set_memory_breakpoint_event(LWS_interface_t* lws, EventData_t* obj)
+{
+    if (lws) {
+        GB_gameboy_t* gb = LWS_get_gb(lws);
+        if (gb) {
+            if ((obj->set_memory_breakpoint.break_type & (GB_BREAK_READ | GB_BREAK_WRITE)) != 0)
+            {
+                char break_command[1024] = { '\0' };
+                int off = 0;
+                if ((obj->set_memory_breakpoint.break_type & (GB_BREAK_READ | GB_BREAK_WRITE)) == (GB_BREAK_READ | GB_BREAK_WRITE)) {
+                    off += snprintf(break_command + off, (sizeof break_command / sizeof (char)) - off, "watch/rw ");
+                }
+                else if ((obj->set_memory_breakpoint.break_type & GB_BREAK_READ) == GB_BREAK_READ) {
+                    off += snprintf(break_command + off, (sizeof break_command / sizeof (char)) - off, "watch/r ");
+                }
+                else {
+                    off += snprintf(break_command + off, (sizeof break_command / sizeof (char)) - off, "watch/w ");
+                }
+                if (obj->set_memory_breakpoint.has_from_bank) {
+                    off += snprintf(break_command + off, (sizeof break_command / sizeof (char)) - off, "$%02hx:", ((unsigned short)(obj->set_memory_breakpoint.from_bank) & 0xff));
+                }
+                off += snprintf(break_command + off, (sizeof break_command / sizeof (char)) - off, "$%04hx", obj->set_memory_breakpoint.from_address);
+                if (obj->set_memory_breakpoint.has_to) {
+                    off += snprintf(break_command + off, (sizeof break_command / sizeof (char)) - off, " to ");
+                    if (obj->set_memory_breakpoint.has_to_bank) {
+                        off += snprintf(break_command + off, (sizeof break_command / sizeof (char)) - off, "$%02hx:", obj->set_memory_breakpoint.to_bank);
+                    }
+                    off += snprintf(break_command + off, (sizeof break_command / sizeof (char)) - off, "$%04hx", obj->set_memory_breakpoint.to_address);
+                }
+                if (obj->set_memory_breakpoint.inclusive) {
+                    off += snprintf(break_command + off, (sizeof break_command / sizeof (char)) - off, " inclusive");
+                }
+                GB_debugger_execute_command(gb, break_command);
+            }
+
+            if ((obj->set_memory_breakpoint.break_type & GB_BREAK_EXECUTE) == GB_BREAK_EXECUTE)
+            {
+                char break_command[1024] = { '\0' };
+                int off = 0;
+                off += snprintf(break_command + off, (sizeof break_command / sizeof (char)) - off, "breakpoint ");
+                if (obj->set_memory_breakpoint.has_from_bank) {
+                    off += snprintf(break_command + off, (sizeof break_command / sizeof (char)) - off, "$%02hx:", ((unsigned short)(obj->set_memory_breakpoint.from_bank) & 0xff));
+                }
+                off += snprintf(break_command + off, (sizeof break_command / sizeof (char)) - off, "$%04hx", obj->set_memory_breakpoint.from_address);
+                if (obj->set_memory_breakpoint.has_to) {
+                    off += snprintf(break_command + off, (sizeof break_command / sizeof (char)) - off, " to ");
+                    if (obj->set_memory_breakpoint.has_to_bank) {
+                        off += snprintf(break_command + off, (sizeof break_command / sizeof (char)) - off, "$%02hx:", obj->set_memory_breakpoint.to_bank);
+                    }
+                    off += snprintf(break_command + off, (sizeof break_command / sizeof (char)) - off, "$%04hx", obj->set_memory_breakpoint.to_address);
+                }
+                if (obj->set_memory_breakpoint.inclusive) {
+                    off += snprintf(break_command + off, (sizeof break_command / sizeof (char)) - off, " inclusive");
+                }
+                GB_debugger_execute_command(gb, break_command);
+            }
+        }
+    }
+
+    return false;
+}
+
+static bool validate_lws_user_get_register_value_event(LWS_interface_t* lws, cJSON* json)
+{
+    static const User_Event_Json_Expected_Input_t expected_0 = {
+            NULL,
+            "event",
+            true,
+            PROP_STRING,
+            0,
+    };
+    static const User_Event_Json_Expected_Input_t expected_1 = {
+            NULL,
+            "register",
+            true,
+            PROP_STRING,
+            0,
+    };
+
+    static const User_Event_Json_Expected_Input_t* expected[] = {
+        &expected_0,
+        &expected_1,
+        NULL,
+    };
+
+    User_Event_Json_Input_t input_0 = {
+            &expected_0,
+            NULL,
+            false,
+            0,
+            0,
+            NULL,
+    };
+    User_Event_Json_Input_t input_1 = {
+            &expected_1,
+            NULL,
+            false,
+            0,
+            0,
+            NULL,
+    };
+
+    User_Event_Json_Input_t* input[] = {
+        &input_0,
+        &input_1,
+        NULL,
+    };
+
+    return validate_lws_user_event_generic("get_register_value", json, expected, input);
+}
+
+static bool parse_lws_user_get_register_value_event(LWS_interface_t* lws, cJSON* json, EventData_t* obj_out)
+{
+    if (json != NULL && obj_out != NULL) {
+        cJSON* reg = cJSON_GetObjectItem(json, "register");
+        char* reg_str = cJSON_GetStringValue(reg);
+
+        if (strlen(reg_str) < (sizeof obj_out->get_register_value.reg / sizeof(char))) {
+            memset(&obj_out->get_register_value, '\0', sizeof obj_out->get_register_value);
+
+            strcpy(((char *)(obj_out->get_register_value.reg)), reg_str);
+            return true;
+        }
+    }
+    return false;
+}
+
+static void debug_print_lws_user_get_register_value_event(LWS_interface_t* lws, EventData_t* obj)
+{
+    fprintf(stderr, "[SDL] get_register_value event received: %s\n", obj->get_register_value.reg);
+}
+
+static bool execute_lws_user_get_register_value_event(LWS_interface_t* lws, EventData_t* obj)
+{
+    if (lws) {
+        GB_gameboy_t* gb = LWS_get_gb(lws);
+        if (gb) {
+            uint16_t reg_value = 0;
+            bool found_reg = false;
+            if (stricmp((char *)(obj->get_register_value.reg), "a") == 0)
+            {
+                found_reg = true;
+                reg_value = GB_read_register(gb, GB_ACCESS_REGISTER_A);
+            } 
+            else if (stricmp((char *)(obj->get_register_value.reg), "f") == 0)
+            {
+                found_reg = true;
+                reg_value = GB_read_register(gb, GB_ACCESS_REGISTER_F);
+            }
+            else if (stricmp((char *)(obj->get_register_value.reg), "b") == 0)
+            {
+                found_reg = true;
+                reg_value = GB_read_register(gb, GB_ACCESS_REGISTER_B);
+            }
+            else if (stricmp((char *)(obj->get_register_value.reg), "c") == 0)
+            {
+                found_reg = true;
+                reg_value = GB_read_register(gb, GB_ACCESS_REGISTER_C);
+            }
+            else if (stricmp((char *)(obj->get_register_value.reg), "d") == 0)
+            {
+                found_reg = true;
+                reg_value = GB_read_register(gb, GB_ACCESS_REGISTER_D);
+            }
+            else if (stricmp((char *)(obj->get_register_value.reg), "e") == 0)
+            {
+                found_reg = true;
+                reg_value = GB_read_register(gb, GB_ACCESS_REGISTER_E);
+            }
+            else if (stricmp((char *)(obj->get_register_value.reg), "h") == 0)
+            {
+                found_reg = true;
+                reg_value = GB_read_register(gb, GB_ACCESS_REGISTER_H);
+            }
+            else if (stricmp((char *)(obj->get_register_value.reg), "l") == 0)
+            {
+                found_reg = true;
+                reg_value = GB_read_register(gb, GB_ACCESS_REGISTER_L);
+            }
+            else if (stricmp((char *)(obj->get_register_value.reg), "af") == 0)
+            {
+                found_reg = true;
+                reg_value = GB_read_register(gb, GB_ACCESS_REGISTER_AF);
+            }
+            else if (stricmp((char *)(obj->get_register_value.reg), "bc") == 0)
+            {
+                found_reg = true;
+                reg_value = GB_read_register(gb, GB_ACCESS_REGISTER_BC);
+            }
+            else if (stricmp((char *)(obj->get_register_value.reg), "de") == 0)
+            {
+                found_reg = true;
+                reg_value = GB_read_register(gb, GB_ACCESS_REGISTER_DE);
+            }
+            else if (stricmp((char *)(obj->get_register_value.reg), "hl") == 0)
+            {
+                found_reg = true;
+                reg_value = GB_read_register(gb, GB_ACCESS_REGISTER_HL);
+            }
+            else if (stricmp((char *)(obj->get_register_value.reg), "sp") == 0)
+            {
+                found_reg = true;
+                reg_value = GB_read_register(gb, GB_ACCESS_REGISTER_SP);
+            }
+            else if (stricmp((char *)(obj->get_register_value.reg), "pc") == 0)
+            {
+                found_reg = true;
+                reg_value = GB_read_register(gb, GB_ACCESS_REGISTER_PC);
+            }
+             
+            if (found_reg)
+            {
+                if (LWS_lock_queue(lws, true))
+                {
+                    if (!LWS_queue_full(lws))
+                    {
+                        char event[10240] = { 0 };
+                        snprintf(event, sizeof event / sizeof(char) - 1, "{ \"event\": \"get_register_value\", \"register\": \"%s\", \"value\": %hu }", (char*)(obj->get_register_value.reg), reg_value);
+                        if (!LWS_queue_message_json(lws, event))
+                        {
+                            GB_log(gb, "Failed to enqueue to debug break callback.\n");
+                        }
+                    }
+                    LWS_unlock_queue(lws);
+                    GB_log(gb, "after LWS_unlock_queue.\n");
+                }
+                else {
+                    GB_log(gb, "Failed to lock queue to debug break callback.\n");
+                }
+            }
+            return found_reg;
+        }
+    }
+
+    return false;
+}
+
+static bool validate_lws_user_set_register_value_event(LWS_interface_t* lws, cJSON* json)
+{
+    static const User_Event_Json_Expected_Input_t expected_0 = {
+            NULL,
+            "event",
+            true,
+            PROP_STRING,
+            0,
+    };
+    static const User_Event_Json_Expected_Input_t expected_1 = {
+            NULL,
+            "register",
+            true,
+            PROP_STRING,
+            0,
+    };
+    static const User_Event_Json_Expected_Input_t expected_2 = {
+            NULL,
+            "value",
+            true,
+            PROP_STRING | PROP_NUMBER,
+            0,
+    };
+
+    static const User_Event_Json_Expected_Input_t* expected[] = {
+        &expected_0,
+        &expected_1,
+        &expected_2,
+        NULL,
+    };
+
+    User_Event_Json_Input_t input_0 = {
+            &expected_0,
+            NULL,
+            false,
+            0,
+            0,
+            NULL,
+    };
+    User_Event_Json_Input_t input_1 = {
+            &expected_1,
+            NULL,
+            false,
+            0,
+            0,
+            NULL,
+    };
+    User_Event_Json_Input_t input_2 = {
+            &expected_2,
+            NULL,
+            false,
+            0,
+            0,
+            NULL,
+    };
+
+    User_Event_Json_Input_t* input[] = {
+        &input_0,
+        &input_1,
+        &input_2,
+        NULL,
+    };
+
+    return validate_lws_user_event_generic("set_register_value", json, expected, input);
+}
+
+static bool parse_lws_user_set_register_value_event(LWS_interface_t* lws, cJSON* json, EventData_t* obj_out)
+{
+    if (json != NULL && obj_out != NULL) {
+        cJSON* reg = cJSON_GetObjectItem(json, "register");
+        cJSON* value = cJSON_GetObjectItem(json, "value");
+        char* reg_str = cJSON_GetStringValue(reg);
+
+        if (strlen(reg_str) < (sizeof obj_out->set_register_value.reg / sizeof(char))) {
+            memset(&obj_out->set_register_value, '\0', sizeof obj_out->set_register_value);
+
+            strcpy(((char*)(obj_out->set_register_value.reg)), reg_str);
+        }
+
+        if (cJSON_IsString(value)) {
+            char* value_str = cJSON_GetStringValue(value);
+            fprintf(stderr, "value_str: %s\n", value_str);
+            if (strncasecmpwrap("0x", value_str, 2) == 0)
+            {
+                unsigned long long value_number = 0;
+                sscanf(value_str, "0x%llx", &value_number);
+                obj_out->set_register_value.value = (unsigned short)(value_number & 0xFFFFULL);
+            }
+            else {
+                double value_number = 0;
+                sscanf(value_str, "%lf", &value_number);
+                obj_out->set_register_value.value = (unsigned short)lround(value_number);
+            }
+        }
+        else {
+            double value_number = cJSON_GetNumberValue(value);
+            fprintf(stderr, "value_number: %lf\n", value_number);
+            obj_out->set_register_value.value = (unsigned short)lround(value_number);
+        }
+        return true;
+    }
+    return false;
+}
+
+static void debug_print_lws_user_set_register_value_event(LWS_interface_t* lws, EventData_t* obj)
+{
+    fprintf(stderr, "[SDL] set_register_value event received: %s, value = %hx\n", obj->set_register_value.reg, obj->set_register_value.value);
+}
+
+static bool execute_lws_user_set_register_value_event(LWS_interface_t* lws, EventData_t* obj)
+{
+    if (lws) {
+        GB_gameboy_t* gb = LWS_get_gb(lws);
+        if (gb) {
+            uint16_t reg_value = obj->set_register_value.value;
+            bool found_reg = false;
+            if (stricmp((char*)(obj->set_register_value.reg), "a") == 0)
+            {
+                found_reg = true;
+                GB_write_register(gb, GB_ACCESS_REGISTER_A, reg_value);
+            }
+            else if (stricmp((char*)(obj->set_register_value.reg), "f") == 0)
+            {
+                found_reg = true;
+                GB_write_register(gb, GB_ACCESS_REGISTER_F, reg_value);
+            }
+            else if (stricmp((char*)(obj->set_register_value.reg), "b") == 0)
+            {
+                found_reg = true;
+                GB_write_register(gb, GB_ACCESS_REGISTER_B, reg_value);
+            }
+            else if (stricmp((char*)(obj->set_register_value.reg), "c") == 0)
+            {
+                found_reg = true;
+                GB_write_register(gb, GB_ACCESS_REGISTER_C, reg_value);
+            }
+            else if (stricmp((char*)(obj->set_register_value.reg), "d") == 0)
+            {
+                found_reg = true;
+                GB_write_register(gb, GB_ACCESS_REGISTER_D, reg_value);
+            }
+            else if (stricmp((char*)(obj->set_register_value.reg), "e") == 0)
+            {
+                found_reg = true;
+                GB_write_register(gb, GB_ACCESS_REGISTER_E, reg_value);
+            }
+            else if (stricmp((char*)(obj->set_register_value.reg), "h") == 0)
+            {
+                found_reg = true;
+                GB_write_register(gb, GB_ACCESS_REGISTER_H, reg_value);
+            }
+            else if (stricmp((char*)(obj->set_register_value.reg), "l") == 0)
+            {
+                found_reg = true;
+                GB_write_register(gb, GB_ACCESS_REGISTER_L, reg_value);
+            }
+            else if (stricmp((char*)(obj->set_register_value.reg), "af") == 0)
+            {
+                found_reg = true;
+                GB_write_register(gb, GB_ACCESS_REGISTER_AF, reg_value);
+            }
+            else if (stricmp((char*)(obj->set_register_value.reg), "bc") == 0)
+            {
+                found_reg = true;
+                GB_write_register(gb, GB_ACCESS_REGISTER_BC, reg_value);
+            }
+            else if (stricmp((char*)(obj->set_register_value.reg), "de") == 0)
+            {
+                found_reg = true;
+                GB_write_register(gb, GB_ACCESS_REGISTER_DE, reg_value);
+            }
+            else if (stricmp((char*)(obj->set_register_value.reg), "hl") == 0)
+            {
+                found_reg = true;
+                GB_write_register(gb, GB_ACCESS_REGISTER_HL, reg_value);
+            }
+            else if (stricmp((char*)(obj->set_register_value.reg), "sp") == 0)
+            {
+                found_reg = true;
+                GB_write_register(gb, GB_ACCESS_REGISTER_SP, reg_value);
+            }
+            else if (stricmp((char*)(obj->set_register_value.reg), "pc") == 0)
+            {
+                found_reg = true;
+                GB_write_register(gb, GB_ACCESS_REGISTER_PC, reg_value);
+            }
+
+            if (found_reg)
+            {
+                fprintf(stderr, "[SDL] set_register_value event reg_value of: %s = 0x%04hx\n", obj->set_register_value.reg, reg_value);
+            }
+            return found_reg;
+        }
+    }
+
+    return false;
+}
+
+static bool validate_lws_user_set_memory_byte_event(LWS_interface_t* lws, cJSON* json)
+{
+    static const User_Event_Json_Expected_Input_t expected_0 = {
+            NULL,
+            "event",
+            true,
+            PROP_STRING,
+            0,
+    };
+    static const User_Event_Json_Expected_Input_t expected_1 = {
+            NULL,
+            "address",
+            true,
+            PROP_STRING | PROP_NUMBER,
+            0,
+    };
+    static const User_Event_Json_Expected_Input_t expected_2 = {
+            NULL,
+            "bank",
+            false,
+            PROP_STRING | PROP_NUMBER,
+            0,
+    };
+    static const User_Event_Json_Expected_Input_t expected_3 = {
+            NULL,
+            "value",
+            true,
+            PROP_STRING | PROP_NUMBER,
+            0,
+    };
+
+    static const User_Event_Json_Expected_Input_t* expected[] = {
+        &expected_0,
+        &expected_1,
+        &expected_2,
+        &expected_3,
+        NULL,
+    };
+
+    User_Event_Json_Input_t input_0 = {
+            &expected_0,
+            NULL,
+            false,
+            0,
+            0,
+            NULL,
+    };
+    User_Event_Json_Input_t input_1 = {
+            &expected_1,
+            NULL,
+            false,
+            0,
+            0,
+            NULL,
+    };
+    User_Event_Json_Input_t input_2 = {
+            &expected_2,
+            NULL,
+            false,
+            0,
+            0,
+            NULL,
+    };
+    User_Event_Json_Input_t input_3 = {
+            &expected_3,
+            NULL,
+            false,
+            0,
+            0,
+            NULL,
+    };
+
+    User_Event_Json_Input_t* input[] = {
+        &input_0,
+        &input_1,
+        &input_2,
+        &input_3,
+        NULL,
+    };
+
+    return validate_lws_user_event_generic("set_memory_byte", json, expected, input);
+}
+
+static bool parse_lws_user_set_memory_byte_event(LWS_interface_t* lws, cJSON* json, EventData_t* obj_out)
+{
+    if (json != NULL && obj_out != NULL) {
+        cJSON* address = cJSON_GetObjectItem(json, "address");
+        cJSON* bank = cJSON_GetObjectItem(json, "bank");
+        cJSON* value = cJSON_GetObjectItem(json, "value");
+
+        if (cJSON_IsString(address)) {
+            char* address_str = cJSON_GetStringValue(address);
+            fprintf(stderr, "address_str: %s\n", address_str);
+            if (strncasecmpwrap("0x", address_str, 2) == 0)
+            {
+                unsigned long long address_number = 0;
+                sscanf(address_str, "0x%llx", &address_number);
+                obj_out->set_memory.address = (unsigned short)(address_number & 0xFFFFULL);
+            }
+            else {
+                double address_number = 0;
+                sscanf(address_str, "%lf", &address_number);
+                obj_out->set_memory.address = (unsigned short)lround(address_number);
+            }
+        }
+        else {
+            double address_number = cJSON_GetNumberValue(address);
+            fprintf(stderr, "address_number: %lf\n", address_number);
+            obj_out->set_memory.address = (unsigned short)lround(address_number);
+        }
+
+        obj_out->set_memory.has_bank = false;
+        obj_out->set_memory.bank = 0;
+        if (bank)
+        {
+            obj_out->set_memory.has_bank = true;
+            if (cJSON_IsString(bank)) {
+                char* bank_str = cJSON_GetStringValue(bank);
+                fprintf(stderr, "bank_str: %s\n", bank_str);
+                if (strncasecmpwrap("0x", bank_str, 2) == 0)
+                {
+                    unsigned long long bank_number = 0;
+                    sscanf(bank_str, "0x%llx", &bank_number);
+                    obj_out->set_memory.bank = (unsigned char)(bank_number & 0xFFULL);
+                }
+                else {
+                    double bank_number = 0;
+                    sscanf(bank_str, "%lf", &bank_number);
+                    obj_out->set_memory.bank = (unsigned char)lround(bank_number);
+                }
+            }
+            else {
+                double bank_number = cJSON_GetNumberValue(bank);
+                fprintf(stderr, "bank_number: %lf\n", bank_number);
+                obj_out->set_memory.bank = (unsigned char)lround(bank_number);
+            }
+        }
+
+        if (cJSON_IsString(value)) {
+            char* value_str = cJSON_GetStringValue(value);
+            fprintf(stderr, "value_str: %s\n", value_str);
+            if (strncasecmpwrap("0x", value_str, 2) == 0)
+            {
+                unsigned long long value_number = 0;
+                sscanf(value_str, "0x%llx", &value_number);
+                obj_out->set_memory.value = (unsigned short)(value_number & 0xFFFFULL);
+            }
+            else {
+                double value_number = 0;
+                sscanf(value_str, "%lf", &value_number);
+                obj_out->set_memory.value = (unsigned short)lround(value_number);
+            }
+        }
+        else {
+            double value_number = cJSON_GetNumberValue(value);
+            fprintf(stderr, "value_number: %lf\n", value_number);
+            obj_out->set_memory.value = (unsigned short)lround(value_number);
+        }
+        return true;
+    }
+    return false;
+}
+
+static void debug_print_lws_user_set_memory_byte_event(LWS_interface_t* lws, EventData_t* obj)
+{
+    if (obj->set_memory.has_bank)
+    {
+        fprintf(stderr, "[SDL] set_memory_byte event received: address: 0x%02x:0x%04x, value = %hx\n", obj->set_memory.bank, obj->set_memory.address, obj->set_memory.value);
+    }
+    else
+    {
+        fprintf(stderr, "[SDL] set_memory_byte event received: address: 0x%04x, value = %hx\n", obj->set_memory.address, obj->set_memory.value);
+    }
+}
+
+static bool execute_lws_user_set_memory_byte_event(LWS_interface_t* lws, EventData_t* obj)
+{
+    if (lws) {
+        GB_gameboy_t* gb = LWS_get_gb(lws);
+        if (gb) {
+            unsigned char* bank = NULL;
+            if (obj->set_memory.has_bank)
+            {
+                bank = &obj->set_memory.bank;
+            }
+
+            GB_write_memory_without_callbacks(gb, obj->set_memory.address, bank, (unsigned char)(obj->set_memory.value & 0xFF));
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static bool validate_lws_user_set_memory_word_event(LWS_interface_t* lws, cJSON* json)
+{
+    static const User_Event_Json_Expected_Input_t expected_0 = {
+            NULL,
+            "event",
+            true,
+            PROP_STRING,
+            0,
+    };
+    static const User_Event_Json_Expected_Input_t expected_1 = {
+            NULL,
+            "address",
+            true,
+            PROP_STRING | PROP_NUMBER,
+            0,
+    };
+    static const User_Event_Json_Expected_Input_t expected_2 = {
+            NULL,
+            "bank",
+            false,
+            PROP_STRING | PROP_NUMBER,
+            0,
+    };
+    static const User_Event_Json_Expected_Input_t expected_3 = {
+            NULL,
+            "value",
+            true,
+            PROP_STRING | PROP_NUMBER,
+            0,
+    };
+
+    static const User_Event_Json_Expected_Input_t* expected[] = {
+        &expected_0,
+        &expected_1,
+        &expected_2,
+        &expected_3,
+        NULL,
+    };
+
+    User_Event_Json_Input_t input_0 = {
+            &expected_0,
+            NULL,
+            false,
+            0,
+            0,
+            NULL,
+    };
+    User_Event_Json_Input_t input_1 = {
+            &expected_1,
+            NULL,
+            false,
+            0,
+            0,
+            NULL,
+    };
+    User_Event_Json_Input_t input_2 = {
+            &expected_2,
+            NULL,
+            false,
+            0,
+            0,
+            NULL,
+    };
+    User_Event_Json_Input_t input_3 = {
+            &expected_3,
+            NULL,
+            false,
+            0,
+            0,
+            NULL,
+    };
+
+    User_Event_Json_Input_t* input[] = {
+        &input_0,
+        &input_1,
+        &input_2,
+        &input_3,
+        NULL,
+    };
+
+    return validate_lws_user_event_generic("set_memory_word", json, expected, input);
+}
+
+static bool parse_lws_user_set_memory_word_event(LWS_interface_t* lws, cJSON* json, EventData_t* obj_out)
+{
+    if (json != NULL && obj_out != NULL) {
+        cJSON* address = cJSON_GetObjectItem(json, "address");
+        cJSON* bank = cJSON_GetObjectItem(json, "bank");
+        cJSON* value = cJSON_GetObjectItem(json, "value");
+
+        if (cJSON_IsString(address)) {
+            char* address_str = cJSON_GetStringValue(address);
+            fprintf(stderr, "address_str: %s\n", address_str);
+            if (strncasecmpwrap("0x", address_str, 2) == 0)
+            {
+                unsigned long long address_number = 0;
+                sscanf(address_str, "0x%llx", &address_number);
+                obj_out->set_memory.address = (unsigned short)(address_number & 0xFFFFULL);
+            }
+            else {
+                double address_number = 0;
+                sscanf(address_str, "%lf", &address_number);
+                obj_out->set_memory.address = (unsigned short)lround(address_number);
+            }
+        }
+        else {
+            double address_number = cJSON_GetNumberValue(address);
+            fprintf(stderr, "address_number: %lf\n", address_number);
+            obj_out->set_memory.address = (unsigned short)lround(address_number);
+        }
+
+        obj_out->set_memory.has_bank = false;
+        obj_out->set_memory.bank = 0;
+        if (bank)
+        {
+            obj_out->set_memory.has_bank = true;
+            if (cJSON_IsString(bank)) {
+                char* bank_str = cJSON_GetStringValue(bank);
+                fprintf(stderr, "bank_str: %s\n", bank_str);
+                if (strncasecmpwrap("0x", bank_str, 2) == 0)
+                {
+                    unsigned long long bank_number = 0;
+                    sscanf(bank_str, "0x%llx", &bank_number);
+                    obj_out->set_memory.bank = (unsigned char)(bank_number & 0xFFULL);
+                }
+                else {
+                    double bank_number = 0;
+                    sscanf(bank_str, "%lf", &bank_number);
+                    obj_out->set_memory.bank = (unsigned char)lround(bank_number);
+                }
+            }
+            else {
+                double bank_number = cJSON_GetNumberValue(bank);
+                fprintf(stderr, "bank_number: %lf\n", bank_number);
+                obj_out->set_memory.bank = (unsigned char)lround(bank_number);
+            }
+        }
+
+        if (cJSON_IsString(value)) {
+            char* value_str = cJSON_GetStringValue(value);
+            fprintf(stderr, "value_str: %s\n", value_str);
+            if (strncasecmpwrap("0x", value_str, 2) == 0)
+            {
+                unsigned long long value_number = 0;
+                sscanf(value_str, "0x%llx", &value_number);
+                obj_out->set_memory.value = (unsigned short)(value_number & 0xFFFFULL);
+            }
+            else {
+                double value_number = 0;
+                sscanf(value_str, "%lf", &value_number);
+                obj_out->set_memory.value = (unsigned short)lround(value_number);
+            }
+        }
+        else {
+            double value_number = cJSON_GetNumberValue(value);
+            fprintf(stderr, "value_number: %lf\n", value_number);
+            obj_out->set_memory.value = (unsigned short)lround(value_number);
+        }
+        return true;
+    }
+    return false;
+}
+
+static void debug_print_lws_user_set_memory_word_event(LWS_interface_t* lws, EventData_t* obj)
+{
+    if (obj->set_memory.has_bank)
+    {
+        fprintf(stderr, "[SDL] set_memory_word event received: address: 0x%02x:0x%04x, value = %hx\n", obj->set_memory.bank, obj->set_memory.address, obj->set_memory.value);
+    }
+    else
+    {
+        fprintf(stderr, "[SDL] set_memory_word event received: address: 0x%04x, value = %hx\n", obj->set_memory.address, obj->set_memory.value);
+    }
+}
+
+static bool execute_lws_user_set_memory_word_event(LWS_interface_t* lws, EventData_t* obj)
+{
+    if (lws) {
+        GB_gameboy_t* gb = LWS_get_gb(lws);
+        if (gb) {
+            unsigned char* bank = NULL;
+            if (obj->set_memory.has_bank)
+            {
+                bank = &obj->set_memory.bank;
+            }
+
+            GB_write_memory_without_callbacks(gb, obj->set_memory.address, bank, (unsigned char)(obj->set_memory.value & 0xFF));
+            GB_write_memory_without_callbacks(gb, obj->set_memory.address + 1, bank, (unsigned char)((obj->set_memory.value >> 8) & 0xFF));
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static bool validate_lws_user_get_memory_byte_event(LWS_interface_t* lws, cJSON* json)
+{
+    static const User_Event_Json_Expected_Input_t expected_0 = {
+            NULL,
+            "event",
+            true,
+            PROP_STRING,
+            0,
+    };
+    static const User_Event_Json_Expected_Input_t expected_1 = {
+            NULL,
+            "address",
+            true,
+            PROP_STRING | PROP_NUMBER,
+            0,
+    };
+    static const User_Event_Json_Expected_Input_t expected_2 = {
+            NULL,
+            "bank",
+            false,
+            PROP_STRING | PROP_NUMBER,
+            0,
+    };
+
+    static const User_Event_Json_Expected_Input_t* expected[] = {
+        &expected_0,
+        &expected_1,
+        &expected_2,
+        NULL,
+    };
+
+    User_Event_Json_Input_t input_0 = {
+            &expected_0,
+            NULL,
+            false,
+            0,
+            0,
+            NULL,
+    };
+    User_Event_Json_Input_t input_1 = {
+            &expected_1,
+            NULL,
+            false,
+            0,
+            0,
+            NULL,
+    };
+    User_Event_Json_Input_t input_2 = {
+            &expected_2,
+            NULL,
+            false,
+            0,
+            0,
+            NULL,
+    };
+
+    User_Event_Json_Input_t* input[] = {
+        &input_0,
+        &input_1,
+        &input_2,
+        NULL,
+    };
+
+    return validate_lws_user_event_generic("get_memory_byte", json, expected, input);
+}
+
+static bool parse_lws_user_get_memory_byte_event(LWS_interface_t* lws, cJSON* json, EventData_t* obj_out)
+{
+    if (json != NULL && obj_out != NULL) {
+        cJSON* address = cJSON_GetObjectItem(json, "address");
+        cJSON* bank = cJSON_GetObjectItem(json, "bank");
+
+        if (cJSON_IsString(address)) {
+            char* address_str = cJSON_GetStringValue(address);
+            fprintf(stderr, "address_str: %s\n", address_str);
+            if (strncasecmpwrap("0x", address_str, 2) == 0)
+            {
+                unsigned long long address_number = 0;
+                sscanf(address_str, "0x%llx", &address_number);
+                obj_out->get_memory.address = (unsigned short)(address_number & 0xFFFFULL);
+            }
+            else {
+                double address_number = 0;
+                sscanf(address_str, "%lf", &address_number);
+                obj_out->get_memory.address = (unsigned short)lround(address_number);
+            }
+        }
+        else {
+            double address_number = cJSON_GetNumberValue(address);
+            fprintf(stderr, "address_number: %lf\n", address_number);
+            obj_out->get_memory.address = (unsigned short)lround(address_number);
+        }
+
+        obj_out->get_memory.has_bank = false;
+        obj_out->get_memory.bank = 0;
+        if (bank)
+        {
+            obj_out->get_memory.has_bank = true;
+            if (cJSON_IsString(bank)) {
+                char* bank_str = cJSON_GetStringValue(bank);
+                fprintf(stderr, "bank_str: %s\n", bank_str);
+                if (strncasecmpwrap("0x", bank_str, 2) == 0)
+                {
+                    unsigned long long bank_number = 0;
+                    sscanf(bank_str, "0x%llx", &bank_number);
+                    obj_out->get_memory.bank = (unsigned char)(bank_number & 0xFFULL);
+                }
+                else {
+                    double bank_number = 0;
+                    sscanf(bank_str, "%lf", &bank_number);
+                    obj_out->get_memory.bank = (unsigned char)lround(bank_number);
+                }
+            }
+            else {
+                double bank_number = cJSON_GetNumberValue(bank);
+                fprintf(stderr, "bank_number: %lf\n", bank_number);
+                obj_out->get_memory.bank = (unsigned char)lround(bank_number);
+            }
+        }
+
+        return true;
+    }
+    return false;
+}
+
+static void debug_print_lws_user_get_memory_byte_event(LWS_interface_t* lws, EventData_t* obj)
+{
+    if (obj->get_memory.has_bank)
+    {
+        fprintf(stderr, "[SDL] get_memory_byte event received: address: 0x%02x:0x%04x\n", obj->get_memory.bank, obj->get_memory.address);
+    }
+    else
+    {
+        fprintf(stderr, "[SDL] get_memory_byte event received: address: 0x%04x\n", obj->get_memory.address);
+    }
+}
+
+static bool execute_lws_user_get_memory_byte_event(LWS_interface_t* lws, EventData_t* obj)
+{
+    if (lws) {
+        GB_gameboy_t* gb = LWS_get_gb(lws);
+        if (gb) {
+            unsigned char* bank = NULL;
+            uint16_t value = 0;
+            if (obj->get_memory.has_bank)
+            {
+                bank = &obj->get_memory.bank;
+            }
+
+            value |= GB_read_memory_without_callbacks(gb, obj->get_memory.address, bank);
+            if (LWS_lock_queue(lws, true))
+            {
+                if (!LWS_queue_full(lws))
+                {
+                    char event[10240] = { 0 };
+                    snprintf(event, sizeof event / sizeof(char) - 1, "{ \"event\": \"get_memory_byte\", \"value\": %hu }", value);
+                    if (!LWS_queue_message_json(lws, event))
+                    {
+                        GB_log(gb, "Failed to enqueue to debug break callback.\n");
+                    }
+                }
+                LWS_unlock_queue(lws);
+                GB_log(gb, "after LWS_unlock_queue.\n");
+            }
+            else {
+                GB_log(gb, "Failed to lock queue to debug break callback.\n");
+            }
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static bool validate_lws_user_get_memory_word_event(LWS_interface_t* lws, cJSON* json)
+{
+    static const User_Event_Json_Expected_Input_t expected_0 = {
+            NULL,
+            "event",
+            true,
+            PROP_STRING,
+            0,
+    };
+    static const User_Event_Json_Expected_Input_t expected_1 = {
+            NULL,
+            "address",
+            true,
+            PROP_STRING | PROP_NUMBER,
+            0,
+    };
+    static const User_Event_Json_Expected_Input_t expected_2 = {
+            NULL,
+            "bank",
+            false,
+            PROP_STRING | PROP_NUMBER,
+            0,
+    };
+
+    static const User_Event_Json_Expected_Input_t* expected[] = {
+        &expected_0,
+        &expected_1,
+        &expected_2,
+        NULL,
+    };
+
+    User_Event_Json_Input_t input_0 = {
+            &expected_0,
+            NULL,
+            false,
+            0,
+            0,
+            NULL,
+    };
+    User_Event_Json_Input_t input_1 = {
+            &expected_1,
+            NULL,
+            false,
+            0,
+            0,
+            NULL,
+    };
+    User_Event_Json_Input_t input_2 = {
+            &expected_2,
+            NULL,
+            false,
+            0,
+            0,
+            NULL,
+    };
+
+    User_Event_Json_Input_t* input[] = {
+        &input_0,
+        &input_1,
+        &input_2,
+        NULL,
+    };
+
+    return validate_lws_user_event_generic("get_memory_word", json, expected, input);
+}
+
+static bool parse_lws_user_get_memory_word_event(LWS_interface_t* lws, cJSON* json, EventData_t* obj_out)
+{
+    if (json != NULL && obj_out != NULL) {
+        cJSON* address = cJSON_GetObjectItem(json, "address");
+        cJSON* bank = cJSON_GetObjectItem(json, "bank");
+
+        if (cJSON_IsString(address)) {
+            char* address_str = cJSON_GetStringValue(address);
+            fprintf(stderr, "address_str: %s\n", address_str);
+            if (strncasecmpwrap("0x", address_str, 2) == 0)
+            {
+                unsigned long long address_number = 0;
+                sscanf(address_str, "0x%llx", &address_number);
+                obj_out->get_memory.address = (unsigned short)(address_number & 0xFFFFULL);
+            }
+            else {
+                double address_number = 0;
+                sscanf(address_str, "%lf", &address_number);
+                obj_out->get_memory.address = (unsigned short)lround(address_number);
+            }
+        }
+        else {
+            double address_number = cJSON_GetNumberValue(address);
+            fprintf(stderr, "address_number: %lf\n", address_number);
+            obj_out->get_memory.address = (unsigned short)lround(address_number);
+        }
+
+        obj_out->get_memory.has_bank = false;
+        obj_out->get_memory.bank = 0;
+        if (bank)
+        {
+            obj_out->get_memory.has_bank = true;
+            if (cJSON_IsString(bank)) {
+                char* bank_str = cJSON_GetStringValue(bank);
+                fprintf(stderr, "bank_str: %s\n", bank_str);
+                if (strncasecmpwrap("0x", bank_str, 2) == 0)
+                {
+                    unsigned long long bank_number = 0;
+                    sscanf(bank_str, "0x%llx", &bank_number);
+                    obj_out->get_memory.bank = (unsigned char)(bank_number & 0xFFULL);
+                }
+                else {
+                    double bank_number = 0;
+                    sscanf(bank_str, "%lf", &bank_number);
+                    obj_out->get_memory.bank = (unsigned char)lround(bank_number);
+                }
+            }
+            else {
+                double bank_number = cJSON_GetNumberValue(bank);
+                fprintf(stderr, "bank_number: %lf\n", bank_number);
+                obj_out->get_memory.bank = (unsigned char)lround(bank_number);
+            }
+        }
+
+        return true;
+    }
+    return false;
+}
+
+static void debug_print_lws_user_get_memory_word_event(LWS_interface_t* lws, EventData_t* obj)
+{
+    if (obj->get_memory.has_bank)
+    {
+        fprintf(stderr, "[SDL] get_memory_word event received: address: 0x%02x:0x%04x\n", obj->get_memory.bank, obj->get_memory.address);
+    }
+    else
+    {
+        fprintf(stderr, "[SDL] get_memory_word event received: address: 0x%04x\n", obj->get_memory.address);
+    }
+}
+
+static bool execute_lws_user_get_memory_word_event(LWS_interface_t* lws, EventData_t* obj)
+{
+    if (lws) {
+        GB_gameboy_t* gb = LWS_get_gb(lws);
+        if (gb) {
+            unsigned char* bank = NULL;
+            uint16_t value = 0;
+            if (obj->get_memory.has_bank)
+            {
+                bank = &obj->get_memory.bank;
+            }
+
+            value |= (GB_read_memory_without_callbacks(gb, obj->get_memory.address + 1, bank) << 8);
+            value |= GB_read_memory_without_callbacks(gb, obj->get_memory.address, bank);
+
+            if (LWS_lock_queue(lws, true))
+            {
+                if (!LWS_queue_full(lws))
+                {
+                    char event[10240] = { 0 };
+                    snprintf(event, sizeof event / sizeof(char) - 1, "{ \"event\": \"get_memory_word\", \"value\": %hu }", value);
+                    if (!LWS_queue_message_json(lws, event))
+                    {
+                        GB_log(gb, "Failed to enqueue to debug break callback.\n");
+                    }
+                }
+                LWS_unlock_queue(lws);
+                GB_log(gb, "after LWS_unlock_queue.\n");
+            }
+            else {
+                GB_log(gb, "Failed to lock queue to debug break callback.\n");
+            }
+            return true;
+        }
+    }
+
+    return false;
+}
+
+CJSON_PUBLIC(cJSON_bool) cJSON_HasObjectItemCaseSensitive(const cJSON* object, const char* string)
+{
+    return cJSON_GetObjectItemCaseSensitive(object, string) ? 1 : 0;
+}
+
+static EventLookup_t lws_user_events_lookup[] = {
+    {
+        "test",
+        validate_lws_user_test_event,
+        parse_lws_user_test_event,
+        debug_print_lws_user_test_event,
+        execute_lws_user_test_event,
+    },
+    {
+        "load_rom",
+        validate_lws_user_load_rom_event,
+        parse_lws_user_load_rom_event,
+        debug_print_lws_user_load_rom_event,
+        execute_lws_user_load_rom_event,
+    },
+    {
+        "hard_reset",
+        validate_lws_user_hard_reset_event,
+        parse_lws_user_hard_reset_event,
+        debug_print_lws_user_hard_reset_event,
+        execute_lws_user_hard_reset_event,
+    },
+    {
+        "hard_pause",
+        validate_lws_user_hard_pause_event,
+        parse_lws_user_hard_pause_event,
+        debug_print_lws_user_hard_pause_event,
+        execute_lws_user_hard_pause_event,
+    },
+    {
+        "debug_continue",
+        validate_lws_user_debug_continue_event,
+        parse_lws_user_debug_continue_event,
+        debug_print_lws_user_debug_continue_event,
+        execute_lws_user_debug_continue_event,
+    },
+    {
+        "debug_break",
+        validate_lws_user_debug_break_event,
+        parse_lws_user_debug_break_event,
+        debug_print_lws_user_debug_break_event,
+        execute_lws_user_debug_break_event,
+    },
+    {
+        "set_memory_breakpoint",
+        validate_lws_user_set_memory_breakpoint_event,
+        parse_lws_user_set_memory_breakpoint_event,
+        debug_print_lws_user_set_memory_breakpoint_event,
+        execute_lws_user_set_memory_breakpoint_event,
+    },
+    {
+        "get_register_value",
+        validate_lws_user_get_register_value_event,
+        parse_lws_user_get_register_value_event,
+        debug_print_lws_user_get_register_value_event,
+        execute_lws_user_get_register_value_event,
+    },
+    {
+        "set_register_value",
+        validate_lws_user_set_register_value_event,
+        parse_lws_user_set_register_value_event,
+        debug_print_lws_user_set_register_value_event,
+        execute_lws_user_set_register_value_event,
+    },
+    {
+        "set_memory_byte",
+        validate_lws_user_set_memory_byte_event,
+        parse_lws_user_set_memory_byte_event,
+        debug_print_lws_user_set_memory_byte_event,
+        execute_lws_user_set_memory_byte_event,
+    },
+    {
+        "set_memory_word",
+        validate_lws_user_set_memory_word_event,
+        parse_lws_user_set_memory_word_event,
+        debug_print_lws_user_set_memory_word_event,
+        execute_lws_user_set_memory_word_event,
+    },
+    {
+        "get_memory_byte",
+        validate_lws_user_get_memory_byte_event,
+        parse_lws_user_get_memory_byte_event,
+        debug_print_lws_user_get_memory_byte_event,
+        execute_lws_user_get_memory_byte_event,
+    },
+    {
+        "get_memory_word",
+        validate_lws_user_get_memory_word_event,
+        parse_lws_user_get_memory_word_event,
+        debug_print_lws_user_get_memory_word_event,
+        execute_lws_user_get_memory_word_event,
+    },
+};
+
+static int comp_EventLookup_t(const void* a, const void* b)
+{
+    if (a == NULL && b == NULL)
+    {
+        return 0;
+    }
+    else if (a != NULL && b == NULL) {
+        return -1;
+    }
+    else if (a == NULL && b != NULL) {
+        return 1;
+    }
+    else {
+        EventLookup_t* ae = (EventLookup_t*)a;
+        EventLookup_t* be = (EventLookup_t*)b;
+
+        if (ae->event_id == NULL && be->event_id == NULL)
+        {
+            return 0;
+        }
+        else if (ae->event_id != NULL && be->event_id == NULL)
+        {
+            return -1;
+        }
+        else if (ae->event_id == NULL && be->event_id != NULL)
+        {
+            return 1;
+        }
+        else {
+            return strcmp(ae->event_id, be->event_id);
+        }
+    }
+}
+
+static bool lock_lws_queue(LWS_interface_t* lws, void* lock, bool block)
+{
+    if (!block) {
+        return (SDL_TryLockMutex((SDL_mutex*) lock) == 0);
+    }
+    else {
+        return (SDL_LockMutex((SDL_mutex *) lock) == 0);
+    }
+}
+
+static bool unlock_lws_queue(LWS_interface_t* lws, void* lock)
+{
+    return SDL_UnlockMutex((SDL_mutex*)lock) == 0;
+}
+
+static void* allocate_lws_queue_lock(LWS_interface_t* lws)
+{
+    if (lws) {
+        return (void*)SDL_CreateMutex();
+    }
+    else {
+        return NULL;
+    }
+}
+
+static void free_lws_queue_lock(LWS_interface_t* lws, void* queue_lock_ptr)
+{
+    if (lws && queue_lock_ptr) 
+    {
+        SDL_DestroyMutex((SDL_mutex *)queue_lock_ptr);
+    }
+}
+
+static bool push_event_from_lws(LWS_interface_t* lws, void* msg, size_t len)
+{
+    size_t char_count = len / sizeof(char);
+    char* str;
+    SDL_Event event;
+    int push_res;
+
+    if ((len % sizeof(char)) != 0)
+        char_count++;
+
+    LWS_log(lws, "[LWS] Received: %.*s\n", (int)char_count, (char*)msg);
+
+    str = (char*)SDL_calloc(char_count + 1, sizeof(char));
+    memcpy(str, msg, len);
+
+    event.type = SDL_USEREVENT;
+    event.user.data1 = str;
+    event.user.data2 = lws;
+    push_res = (SDL_PushEvent(&event) == 1);
+    LWS_log(lws, "[LWS] Event sent to sdl, status: %d\n", push_res);
+    return push_res;
+}
+
+bool handle_lws_sdl_userevent(SDL_UserEvent *userevent)
+{
+    if (userevent && userevent->data1 && userevent->data2)
+    {
+        char* str = userevent->data1;
+        cJSON* json = NULL;
+        LWS_interface_t* lws = userevent->data2;
+        fprintf(stderr, "[SDL] received event: %s\n", str);
+
+        json = cJSON_Parse(str);
+        if (json)
+        {
+            if (cJSON_IsObject(json))
+            {
+                if (cJSON_HasObjectItemCaseSensitive(json, "event"))
+                {
+                    cJSON* event_obj = cJSON_GetObjectItemCaseSensitive(json, "event");
+
+                    if (cJSON_IsString(event_obj))
+                    {
+                        char* event = cJSON_GetStringValue(event_obj);
+                        EventLookup_t lookup_key = {
+                            event,
+                            (bool (*)(LWS_interface_t*, cJSON*))NULL,
+                            (bool (*)(LWS_interface_t*, cJSON*, EventData_t*))NULL,
+                            (void (*)(LWS_interface_t*, EventData_t*))NULL,
+                            (bool (*)(LWS_interface_t*, EventData_t*))NULL,
+                        };
+                        void* matching_event_ptr = bsearch(&lookup_key, lws_user_events_lookup, sizeof lws_user_events_lookup / sizeof lws_user_events_lookup[0], sizeof lws_user_events_lookup[0], comp_EventLookup_t);
+                        if (matching_event_ptr != NULL)
+                        {
+                            EventLookup_t* matching_event = (EventLookup_t*)matching_event_ptr;
+                            if (matching_event->validate_fn(lws, json))
+                            {
+                                EventData_t event_obj;
+                                if (matching_event->parse_fn(lws, json, &event_obj))
+                                {
+                                    matching_event->debug_print_fn(lws, &event_obj);
+                                    if (!matching_event->execute_fn(lws, &event_obj))
+                                    {
+                                        fprintf(stderr, "[SDL] execute failed for event type: %s\n", event);
+                                    }
+                                }
+                            }
+                        }
+                        else 
+                        {
+                            fprintf(stderr, "[SDL] unexpected user data (unexpected \"event\" value): %s\n", event);
+                        }
+                    }
+                    else {
+                        char* json_str = cJSON_Print(json);
+                        if (json_str)
+                        {
+                            fprintf(stderr, "[SDL] unexpected user data (expected: \"event\" is string): %s\n", json_str);
+                            cJSON_free(json_str);
+                            json_str = NULL;
+                        }
+                    }
+                }
+                else {
+                    char* json_str = cJSON_Print(json);
+                    if (json_str)
+                    {
+                        fprintf(stderr, "[SDL] unexpected user data (missing \"event\" field): %s\n", json_str);
+                        cJSON_free(json_str);
+                        json_str = NULL;
+                    }
+                }
+            }
+            else {
+                char* json_str = cJSON_Print(json);
+                if (json_str)
+                {
+                    fprintf(stderr, "[SDL] unexpected user data (expected: object): %s\n", json_str);
+                    cJSON_free(json_str);
+                    json_str = NULL;
+                }
+            }
+            cJSON_Delete(json);
+            json = NULL;
+        }
+
+        SDL_free(str);
+        userevent->data1 = NULL;
+        userevent->data2 = NULL;
+
+        return true;
+    }
+    return false;
+}
+
+#endif
+
 int main(int argc, char **argv)
 {
+#ifndef GB_DISABLE_WEBSOCKET
+    cJSON_Hooks cjson_hooks;
+    cjson_hooks.malloc_fn = SDL_malloc;
+    cjson_hooks.free_fn = SDL_free;
+#endif
 #ifdef _WIN32
     SetProcessDPIAware();
 #endif
@@ -1476,11 +4079,23 @@ int main(int argc, char **argv)
     if (SDL_Init(SDL_INIT_EVERYTHING & ~SDL_INIT_AUDIO) < 0) {
         fprintf(stderr, "Couldn't initialize SDL: %s\n", SDL_GetError());
     }
+#ifndef GB_DISABLE_WEBSOCKET
+    qsort(lws_user_events_lookup, sizeof lws_user_events_lookup / sizeof lws_user_events_lookup[0], sizeof lws_user_events_lookup[0], comp_EventLookup_t);
+    cJSON_InitHooks(&cjson_hooks);
+    LWS_init(&lws, lock_lws_queue, unlock_lws_queue, allocate_lws_queue_lock, free_lws_queue_lock);
+    LWS_set_gb(&lws, &gb);
+    LWS_set_push_event_callback(&lws, push_event_from_lws);
+    lws_thread = SDL_CreateThread(lws_thread_func, "LWSEventsHandler", NULL);
+#endif
     // This is, essentially, best-effort.
     // This function will not be called if the process is terminated in any way, anyhow.
     atexit(SDL_Quit);
 
+#ifndef GB_DISABLE_WEBSOCKET
+    if ((console_supported = CON_start(completer, &lines, &lines_lock, &lines_cond, &line_ready_callback, &add_entry))) {
+#else
     if ((console_supported = CON_start(completer))) {
+#endif
         CON_set_repeat_empty(true);
         CON_printf("SameBoy v" GB_VERSION "\n");
     }
@@ -1597,7 +4212,7 @@ int main(int argc, char **argv)
     GB_audio_init();
 
     SDL_EventState(SDL_DROPFILE, SDL_ENABLE);
-    
+
     if (!init_shader_with_name(&shader, configuration.filter)) {
         init_shader_with_name(&shader, "Pixelated");
     }

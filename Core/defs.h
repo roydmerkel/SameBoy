@@ -65,3 +65,6 @@
 
 struct GB_gameboy_s;
 typedef struct GB_gameboy_s GB_gameboy_t;
+
+struct LWS_interface_s;
+typedef struct LWS_interface_s LWS_interface_t;
